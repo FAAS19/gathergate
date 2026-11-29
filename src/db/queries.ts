@@ -84,6 +84,8 @@ export interface RequestRow {
   last_opened_at: string | null;
   last_manual_reminder_at: string | null;
   overdue_notified_at: string | null;
+  expires_at: string | null;
+  legal_hold: number;
   created_at: string;
 }
 
@@ -560,6 +562,7 @@ export class Store {
     purgeAfterDays: number;
     masterKey: Buffer;
     dueAt?: string | null;
+    expiresAt?: string | null;
     clientSubject?: string | null;
     welcomeNote?: string | null;
     isDemo?: boolean;
@@ -584,9 +587,9 @@ export class Store {
              id, workspace_id, template_id, title, client_name, client_email,
              token_hash, token_encrypted, require_otp, status,
              reminder_interval_days, max_reminders, reminders_sent, reminders_paused,
-             next_reminder_at, purge_after_days, is_demo, due_at, client_subject,
+             next_reminder_at, purge_after_days, is_demo, due_at, expires_at, client_subject,
              welcome_note, last_opened_at, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -605,6 +608,7 @@ export class Store {
           params.purgeAfterDays,
           params.isDemo ? 1 : 0,
           params.dueAt || null,
+          params.expiresAt || null,
           params.clientSubject?.trim() || null,
           params.welcomeNote?.trim() || null,
           params.lastOpenedAt || null,
@@ -644,6 +648,7 @@ export class Store {
         itemCount: params.items.length,
         requireOtp: params.requireOtp,
         isDemo: Boolean(params.isDemo),
+        ...(params.expiresAt ? { expiresAt: params.expiresAt } : {}),
         ...(params.actorBy ? { by: params.actorBy } : {}),
       });
 
@@ -1147,9 +1152,10 @@ export class Store {
            AND reminders_paused = 0
            AND reminders_sent < max_reminders
            AND next_reminder_at IS NOT NULL
-           AND next_reminder_at <= ?`
+           AND next_reminder_at <= ?
+           AND (expires_at IS NULL OR expires_at > ?)`
       )
-      .all(nowIso) as unknown as RequestRow[];
+      .all(nowIso, nowIso) as unknown as RequestRow[];
   }
 
   deferReminderAfterError(requestId: string, nextReminderIso: string): void {
@@ -1309,11 +1315,149 @@ export class Store {
     return updatedIds;
   }
 
+  updateRequestExpiry(
+    workspaceId: string,
+    requestId: string,
+    expiresAt: string | null,
+    actorEmail: string,
+    actor: "operator" | "api_key" = "operator"
+  ): RequestRow | null {
+    const req = this.getRequestById(workspaceId, requestId);
+    if (!req) return null;
+    this.db
+      .prepare("UPDATE requests SET expires_at = ? WHERE id = ? AND workspace_id = ?")
+      .run(expiresAt, requestId, workspaceId);
+    this.logAudit(workspaceId, requestId, actor, "request.expiry_updated", {
+      from: req.expires_at,
+      to: expiresAt,
+      by: actorEmail,
+    });
+    return this.getRequestById(workspaceId, requestId)!;
+  }
+
+  listExpiredDueRequests(nowIso = new Date().toISOString()): RequestRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM requests
+         WHERE is_demo = 0
+           AND status IN ('open', 'in_review')
+           AND expires_at IS NOT NULL
+           AND expires_at <= ?`
+      )
+      .all(nowIso) as unknown as RequestRow[];
+  }
+
+  expireRequestIfDue(
+    requestId: string,
+    nowIso = new Date().toISOString()
+  ): { expired: boolean; request?: RequestRow } {
+    return this.inTransaction(() => {
+      const req = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as
+        | RequestRow
+        | undefined;
+      if (
+        !req ||
+        req.is_demo === 1 ||
+        (req.status !== "open" && req.status !== "in_review") ||
+        !req.expires_at ||
+        req.expires_at > nowIso
+      ) {
+        return { expired: false, request: req };
+      }
+      const purgeAt = addDaysIso(nowIso, req.purge_after_days);
+      const info = this.db
+        .prepare(
+          `UPDATE requests
+           SET status = 'expired', next_reminder_at = NULL, purge_at = ?
+           WHERE id = ? AND status IN ('open', 'in_review') AND expires_at IS NOT NULL AND expires_at <= ?`
+        )
+        .run(purgeAt, requestId, nowIso);
+      if (Number(info.changes ?? 0) === 0) {
+        return {
+          expired: false,
+          request: this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as RequestRow,
+        };
+      }
+      this.logAudit(req.workspace_id, req.id, "system", "request.expired", {
+        expiresAt: req.expires_at,
+        purgeAt,
+      });
+      return {
+        expired: true,
+        request: this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as RequestRow,
+      };
+    });
+  }
+
+  expireDueRequestsForWorkspace(workspaceId: string, nowIso = new Date().toISOString()): number {
+    const due = this.db
+      .prepare(
+        `SELECT id FROM requests
+         WHERE workspace_id = ?
+           AND is_demo = 0
+           AND status IN ('open', 'in_review')
+           AND expires_at IS NOT NULL
+           AND expires_at <= ?`
+      )
+      .all(workspaceId, nowIso) as Array<{ id: string }>;
+    let expiredCount = 0;
+    for (const row of due) {
+      if (this.expireRequestIfDue(row.id, nowIso).expired) {
+        expiredCount += 1;
+      }
+    }
+    return expiredCount;
+  }
+
+  setRequestLegalHold(params: {
+    workspaceId: string;
+    requestId: string;
+    legalHold: boolean;
+    reason?: string;
+    actorEmail: string;
+  }): { updated: boolean; changed: boolean; request?: RequestRow; error?: string } {
+    return this.inTransaction(() => {
+      const req = this.getRequestById(params.workspaceId, params.requestId);
+      if (!req) return { updated: false, changed: false };
+      if (req.status === "purged") {
+        return {
+          updated: false,
+          changed: false,
+          error: "Cannot place a legal hold on an already purged request.",
+        };
+      }
+      const nextVal = params.legalHold ? 1 : 0;
+      if (req.legal_hold === nextVal) {
+        return { updated: true, changed: false, request: req };
+      }
+      this.db
+        .prepare("UPDATE requests SET legal_hold = ? WHERE id = ? AND workspace_id = ? AND status != 'purged'")
+        .run(nextVal, params.requestId, params.workspaceId);
+      const reason = params.reason?.trim() || undefined;
+      this.logAudit(
+        params.workspaceId,
+        params.requestId,
+        "operator",
+        params.legalHold ? "request.legal_hold_enabled" : "request.legal_hold_released",
+        {
+          by: params.actorEmail,
+          ...(reason ? { reason } : {}),
+        }
+      );
+      return {
+        updated: true,
+        changed: true,
+        request: this.getRequestById(params.workspaceId, params.requestId)!,
+      };
+    });
+  }
+
   listPurgeDueRequests(nowIso = new Date().toISOString()): RequestRow[] {
     return this.db
       .prepare(
         `SELECT * FROM requests
          WHERE is_demo = 0
+           AND legal_hold = 0
            AND status IN ('completed', 'expired')
            AND purge_at IS NOT NULL
            AND purge_at <= ?`
@@ -1329,6 +1473,28 @@ export class Store {
          WHERE id = ? AND purged_at IS NULL`
       )
       .run(nowIso, uploadId);
+  }
+
+  private shredRequestRecordsInTx(requestId: string, nowIso: string): void {
+    this.db
+      .prepare(
+        `UPDATE uploads
+         SET purged_at = ?, original_name = '[purged]', canonical_name = '[purged]', sha256 = ''
+         WHERE request_item_id IN (SELECT id FROM request_items WHERE request_id = ?)`
+      )
+      .run(nowIso, requestId);
+    this.db
+      .prepare(
+        `UPDATE request_items
+         SET value_encrypted = NULL, client_note_encrypted = NULL, review_note = NULL, client_na = 0
+         WHERE request_id = ?`
+      )
+      .run(requestId);
+    this.db.prepare("DELETE FROM outbox_emails WHERE request_id = ?").run(requestId);
+    this.db.prepare("DELETE FROM otp_codes WHERE request_id = ?").run(requestId);
+    this.db.prepare("DELETE FROM client_sessions WHERE request_id = ?").run(requestId);
+    // Shred pre-purge webhook payload copies so client name/email/notes cannot linger or retry after purge.
+    this.db.prepare("DELETE FROM webhook_deliveries WHERE request_id = ?").run(requestId);
   }
 
   markRequestPurged(
@@ -1347,6 +1513,7 @@ export class Store {
         | undefined;
       if (
         !req ||
+        req.legal_hold === 1 ||
         req.status === "purged" ||
         (req.status !== "completed" && req.status !== "expired") ||
         !req.purge_at ||
@@ -1354,25 +1521,7 @@ export class Store {
       ) {
         return { finalized: false };
       }
-      this.db
-        .prepare(
-          `UPDATE uploads
-           SET purged_at = ?, original_name = '[purged]', canonical_name = '[purged]', sha256 = ''
-           WHERE request_item_id IN (SELECT id FROM request_items WHERE request_id = ?)`
-        )
-        .run(nowIso, requestId);
-      this.db
-        .prepare(
-          `UPDATE request_items
-           SET value_encrypted = NULL, client_note_encrypted = NULL, review_note = NULL, client_na = 0
-           WHERE request_id = ?`
-        )
-        .run(requestId);
-      this.db.prepare("DELETE FROM outbox_emails WHERE request_id = ?").run(requestId);
-      this.db.prepare("DELETE FROM otp_codes WHERE request_id = ?").run(requestId);
-      this.db.prepare("DELETE FROM client_sessions WHERE request_id = ?").run(requestId);
-      // Shred pre-purge webhook payload copies so client name/email/notes cannot linger or retry after purge.
-      this.db.prepare("DELETE FROM webhook_deliveries WHERE request_id = ?").run(requestId);
+      this.shredRequestRecordsInTx(requestId, nowIso);
       this.db
         .prepare("UPDATE requests SET status = 'purged', next_reminder_at = NULL, token_encrypted = '' WHERE id = ?")
         .run(requestId);
@@ -1390,6 +1539,61 @@ export class Store {
         });
       }
       return { finalized: true, delivery };
+    });
+  }
+
+  markRequestShredded(params: {
+    workspaceId: string;
+    requestId: string;
+    actorEmail: string;
+    filesDeleted: number;
+    nowIso?: string;
+    purgedWebhook?: {
+      workspaceId: string;
+      targetUrl: string;
+      payloadJson: string;
+      maxAttempts: number;
+    } | null;
+  }): {
+    shredded: boolean;
+    reason?: "not_found" | "already_purged" | "legal_hold";
+    delivery?: WebhookDeliveryRow;
+  } {
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    return this.inTransaction(() => {
+      const req = this.getRequestById(params.workspaceId, params.requestId);
+      if (!req) return { shredded: false, reason: "not_found" };
+      if (req.status === "purged") return { shredded: false, reason: "already_purged" };
+      if (req.legal_hold === 1) return { shredded: false, reason: "legal_hold" };
+
+      this.shredRequestRecordsInTx(req.id, nowIso);
+      this.db
+        .prepare(
+          `UPDATE requests
+           SET status = 'purged', purge_at = ?, next_reminder_at = NULL, token_encrypted = ''
+           WHERE id = ? AND workspace_id = ?`
+        )
+        .run(nowIso, req.id, params.workspaceId);
+      this.logAudit(req.workspace_id, req.id, "operator", "request.shredded", {
+        by: params.actorEmail,
+        priorStatus: req.status,
+        filesDeleted: params.filesDeleted,
+        shreddedAt: nowIso,
+      });
+
+      let delivery: WebhookDeliveryRow | undefined;
+      if (params.purgedWebhook) {
+        delivery = this.createWebhookDelivery({
+          workspaceId: params.purgedWebhook.workspaceId,
+          requestId: req.id,
+          event: "request.purged",
+          targetUrl: params.purgedWebhook.targetUrl,
+          payloadJson: params.purgedWebhook.payloadJson,
+          maxAttempts: params.purgedWebhook.maxAttempts,
+          nowIso,
+        });
+      }
+      return { shredded: true, delivery };
     });
   }
 
@@ -1885,9 +2089,10 @@ export class Store {
            AND is_demo = 0
            AND due_at IS NOT NULL
            AND due_at <= ?
-           AND overdue_notified_at IS NULL`
+           AND overdue_notified_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)`
       )
-      .all(nowIso) as unknown as RequestRow[];
+      .all(nowIso, nowIso) as unknown as RequestRow[];
   }
 
   /**

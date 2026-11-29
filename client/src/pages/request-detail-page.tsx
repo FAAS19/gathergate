@@ -4,6 +4,7 @@ import {
   ArrowSquareOut as ExternalLink,
   CalendarBlank as Calendar,
   Checks as CheckCheck,
+  Clock,
   ClockCounterClockwise as History,
   Copy,
   DownloadSimple as Download,
@@ -16,7 +17,9 @@ import {
   Pause,
   Play,
   Plus,
+  Scales,
   ShieldCheck,
+  Trash,
   Warning as AlertTriangle,
   XCircle,
 } from "@phosphor-icons/react";
@@ -24,6 +27,16 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { findNextReviewUploadId, ReviewSheet, type ReviewDoc } from "@/components/review-sheet";
 import { StatusBadge } from "@/components/status-badge";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -124,6 +137,11 @@ const AUDIT_LABELS: Record<string, string> = {
   "webhook.replayed": "Operator replayed webhook delivery",
   "webhook.blocked": "Webhook delivery blocked by SSRF guard",
   "request.overdue": "Pack marked overdue",
+  "request.expired": "Magic link expired automatically",
+  "request.expiry_updated": "Operator updated link expiry date",
+  "request.legal_hold_enabled": "Admin enabled legal hold (auto-purge paused)",
+  "request.legal_hold_released": "Admin released legal hold",
+  "request.shredded": "Operator shredded pack immediately",
   "request.purged": "Expired pack shredded per retention policy",
 };
 
@@ -204,11 +222,22 @@ export function RequestDetailPage({
   const [reviseSubmitting, setReviseSubmitting] = useState(false);
   const [resumeReviewAfterRevision, setResumeReviewAfterRevision] = useState(false);
 
-  // Live controls: manual nudge, due date, add item
+  // Live controls: manual nudge, due date, link expiry, legal hold, shred now, add item
   const [reminding, setReminding] = useState(false);
   const [duePopoverOpen, setDuePopoverOpen] = useState(false);
   const [dueDateDraft, setDueDateDraft] = useState("");
   const [savingDue, setSavingDue] = useState(false);
+
+  const [expiryPopoverOpen, setExpiryPopoverOpen] = useState(false);
+  const [expiryDateDraft, setExpiryDateDraft] = useState("");
+  const [savingExpiry, setSavingExpiry] = useState(false);
+
+  const [legalHoldOpen, setLegalHoldOpen] = useState(false);
+  const [legalHoldReason, setLegalHoldReason] = useState("");
+  const [savingLegalHold, setSavingLegalHold] = useState(false);
+
+  const [shredOpen, setShredOpen] = useState(false);
+  const [shredding, setShredding] = useState(false);
 
   const [addItemOpen, setAddItemOpen] = useState(false);
   const [newLabel, setNewLabel] = useState("");
@@ -385,9 +414,12 @@ export function RequestDetailPage({
         Boolean(reviseTarget) ||
         addItemOpen ||
         duePopoverOpen ||
+        expiryPopoverOpen ||
+        legalHoldOpen ||
+        shredOpen ||
         Boolean(
           document.querySelector(
-            '[data-slot="dialog-content"], [data-slot="sidebar"][role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"]'
+            '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sidebar"][role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"]'
           )
         );
 
@@ -533,11 +565,14 @@ export function RequestDetailPage({
     addItemOpen,
     data?.request.status,
     duePopoverOpen,
+    expiryPopoverOpen,
     handleReview,
+    legalHoldOpen,
     previewUploadId,
     reviewDocs,
     reviseTarget,
     shortcutsOpen,
+    shredOpen,
     visibleItems,
   ]);
 
@@ -667,6 +702,83 @@ export function RequestDetailPage({
       );
     } finally {
       setSavingDue(false);
+    }
+  }
+
+  async function handleSaveExpiryDate(nextDateStr: string) {
+    if (!id || !data) return;
+    const prevExpiry = data.request.expires_at;
+    const iso = nextDateStr ? new Date(`${nextDateStr}T23:59:59Z`).toISOString() : null;
+    setSavingExpiry(true);
+    setExpiryPopoverOpen(false);
+    setData((cur) => (cur ? { ...cur, request: { ...cur.request, expires_at: iso } } : cur));
+    try {
+      await apiJson(`/api/requests/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ expiresAt: iso }),
+      });
+      toast.success(iso ? "Link expiry updated." : "Link expiry cleared.");
+      void loadDetail({ silent: true });
+    } catch (err) {
+      setData((cur) => (cur ? { ...cur, request: { ...cur.request, expires_at: prevExpiry } } : cur));
+      toast.error(
+        err instanceof ApiError ? err.message : "Could not update link expiry. Changes reverted."
+      );
+    } finally {
+      setSavingExpiry(false);
+    }
+  }
+
+  async function handleConfirmLegalHold() {
+    if (!id || !data) return;
+    const nextHold = !data.request.legal_hold;
+    setSavingLegalHold(true);
+    try {
+      const res = await apiJson<{ ok: boolean; legal_hold: boolean }>(
+        `/api/requests/${id}/legal-hold`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            legalHold: nextHold,
+            reason: legalHoldReason.trim() || undefined,
+          }),
+        }
+      );
+      setData((cur) =>
+        cur ? { ...cur, request: { ...cur.request, legal_hold: res.legal_hold } } : cur
+      );
+      setLegalHoldOpen(false);
+      setLegalHoldReason("");
+      toast.success(
+        res.legal_hold
+          ? "Legal hold enabled. Automated purge is paused."
+          : "Legal hold released."
+      );
+      void loadDetail({ silent: true });
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not update legal hold.");
+    } finally {
+      setSavingLegalHold(false);
+    }
+  }
+
+  async function handleConfirmShred() {
+    if (!id || !data) return;
+    setShredding(true);
+    try {
+      await apiJson<{ ok: boolean; status: "purged"; filesDeleted: number; purged_at: string }>(
+        `/api/requests/${id}/shred`,
+        { method: "POST" }
+      );
+      setShredOpen(false);
+      setRevealedValues({});
+      toast.success("Pack cryptographically shredded.");
+      await loadDetail({ silent: true });
+      void onSessionRefresh();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Could not shred pack.");
+    } finally {
+      setShredding(false);
     }
   }
 
@@ -821,6 +933,15 @@ export function RequestDetailPage({
                 {request.title}
               </h1>
               <StatusBadge status={request.status} />
+              {request.legal_hold && (
+                <Badge
+                  variant="outline"
+                  className="gap-1 border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                >
+                  <Scales className="size-3" />
+                  Legal hold
+                </Badge>
+              )}
               {request.require_otp && (
                 <Badge
                   variant="outline"
@@ -895,11 +1016,85 @@ export function RequestDetailPage({
                       </div>
                     </PopoverContent>
                   </Popover>
+                  <span>·</span>
+                  <Popover
+                    open={expiryPopoverOpen}
+                    onOpenChange={(open) => {
+                      setExpiryPopoverOpen(open);
+                      if (open) {
+                        setExpiryDateDraft(request.expires_at ? request.expires_at.slice(0, 10) : "");
+                      }
+                    }}
+                  >
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground underline-offset-4 hover:bg-muted hover:underline"
+                      >
+                        <Clock className="size-3 text-muted-foreground" />
+                        {request.expires_at
+                          ? `Expires ${request.expires_at.slice(0, 10)}`
+                          : "Set expiry"}
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-64 space-y-3 p-3">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="edit-expiry-date" className="text-xs">
+                          Link expiry date (23:59 UTC)
+                        </Label>
+                        <Input
+                          id="edit-expiry-date"
+                          type="date"
+                          min={new Date().toISOString().slice(0, 10)}
+                          value={expiryDateDraft}
+                          onChange={(e) => setExpiryDateDraft(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        {request.expires_at && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={savingExpiry}
+                            onClick={() => void handleSaveExpiryDate("")}
+                          >
+                            Clear
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={savingExpiry || !expiryDateDraft}
+                          onClick={() => void handleSaveExpiryDate(expiryDateDraft)}
+                        >
+                          Save expiry
+                        </Button>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </>
               ) : (
-                request.due_at && <span>· Due {request.due_at.slice(0, 10)}</span>
+                <>
+                  {request.due_at && <span>· Due {request.due_at.slice(0, 10)}</span>}
+                  {request.expires_at && (
+                    <span>
+                      · {request.status === "expired" ? "Expired" : "Expires"}{" "}
+                      {request.expires_at.slice(0, 10)}
+                    </span>
+                  )}
+                </>
               )}
-              {request.purge_at && <span>· Auto-purge {request.purge_at.slice(0, 10)}</span>}
+              {request.purge_at && (
+                <span>
+                  ·{" "}
+                  {request.status === "purged"
+                    ? `Shredded ${request.purge_at.slice(0, 10)}`
+                    : request.legal_hold
+                      ? `Auto-purge ${request.purge_at.slice(0, 10)} (paused by legal hold)`
+                      : `Auto-purge ${request.purge_at.slice(0, 10)}`}
+                </span>
+              )}
             </div>
           </div>
 
@@ -960,6 +1155,38 @@ export function RequestDetailPage({
                 )}
               </Button>
             )}
+            {request.status !== "purged" && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setLegalHoldReason("");
+                    setLegalHoldOpen(true);
+                  }}
+                >
+                  <Scales className="mr-1.5 size-3.5" />
+                  {request.legal_hold ? "Release legal hold" : "Legal hold"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={request.legal_hold}
+                  title={
+                    request.legal_hold
+                      ? "Release the legal hold before shredding this pack."
+                      : "Permanently delete encrypted files and client fields now."
+                  }
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                  onClick={() => setShredOpen(true)}
+                >
+                  <Trash className="mr-1.5 size-3.5" />
+                  Shred now
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -970,7 +1197,11 @@ export function RequestDetailPage({
               <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                 Passwordless client magic link
               </p>
-              {data.portalUrl ? (
+              {request.status === "expired" ? (
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Magic link expired. Client access is closed.
+                </p>
+              ) : data.portalUrl ? (
                 <code className="mt-0.5 block truncate font-mono text-xs text-primary">
                   {data.portalUrl}
                 </code>
@@ -984,7 +1215,7 @@ export function RequestDetailPage({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={!data.portalUrl}
+                disabled={!data.portalUrl || request.status === "expired"}
                 onClick={async () => {
                   const ok = await copyText(data.portalUrl);
                   if (ok) toast.success("Magic link copied.");
@@ -994,7 +1225,7 @@ export function RequestDetailPage({
                 <Copy className="mr-1.5 size-3.5" />
                 Copy link
               </Button>
-              {data.portalUrl && (
+              {data.portalUrl && request.status !== "expired" && (
                 <Button asChild size="sm" variant="secondary">
                   {IS_DEMO ? (
                     <Link to={demoPortalPath(data.portalUrl)}>
@@ -1613,6 +1844,86 @@ export function RequestDetailPage({
           <DialogFooter showCloseButton />
         </DialogContent>
       </Dialog>
+
+      {/* Legal Hold Dialog */}
+      <Dialog open={legalHoldOpen} onOpenChange={setLegalHoldOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {request.legal_hold ? "Release legal hold" : "Place pack under legal hold"}
+            </DialogTitle>
+            <DialogDescription>
+              {request.legal_hold
+                ? "Releasing the legal hold allows scheduled retention purge and manual shredding to proceed normally."
+                : "Legal hold pauses automated retention purge and blocks manual shredding while this pack is under statutory audit or dispute. All changes are recorded in the audit timeline."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5 py-2">
+            <Label htmlFor="legal-hold-reason">Audit note / reference (optional)</Label>
+            <Input
+              id="legal-hold-reason"
+              placeholder={
+                request.legal_hold
+                  ? "e.g. Audit finalised"
+                  : "e.g. ATO statutory review #2026-41"
+              }
+              maxLength={500}
+              value={legalHoldReason}
+              onChange={(e) => setLegalHoldReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingLegalHold}
+              onClick={() => setLegalHoldOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={savingLegalHold}
+              onClick={() => void handleConfirmLegalHold()}
+            >
+              {savingLegalHold
+                ? "Saving..."
+                : request.legal_hold
+                  ? "Release hold"
+                  : "Enable legal hold"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Manual Shred Confirmation */}
+      <AlertDialog open={shredOpen} onOpenChange={setShredOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Shred this pack now?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes all encrypted files from storage, wipes submitted field values,
+              client notes, outbox emails, and invalidates the magic link. Audit timestamps and
+              metadata are preserved.
+              {(request.status === "open" || request.status === "in_review") &&
+                " This checklist is not yet completed, so export the ZIP first if you still need the records."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={shredding}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={shredding}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmShred();
+              }}
+            >
+              {shredding ? "Shredding..." : "Shred permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppShell>
   );
 }

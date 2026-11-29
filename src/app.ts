@@ -965,12 +965,27 @@ export function createApp(deps: GatherGateAppDeps) {
     return c.json({ clients: store.listClients(auth.workspace.id) });
   });
 
+  function getFreshRequest(workspaceId: string, requestId: string): RequestRow | undefined {
+    const req = store.getRequestById(workspaceId, requestId);
+    if (!req) return undefined;
+    if (
+      req.is_demo === 0 &&
+      (req.status === "open" || req.status === "in_review") &&
+      req.expires_at &&
+      req.expires_at <= new Date(nowFn()).toISOString()
+    ) {
+      return store.expireRequestIfDue(req.id, new Date(nowFn()).toISOString()).request ?? req;
+    }
+    return req;
+  }
+
   app.get("/api/requests", (c) => {
     const resolved = resolveScopedAuth(c, "requests:read");
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
     const canExposePortalUrl = auth.kind === "session" || auth.scopes.has("requests:write");
 
+    store.expireDueRequestsForWorkspace(auth.workspace.id, new Date(nowFn()).toISOString());
     const rows = store.listRequests(auth.workspace.id);
     const enriched = rows.map((r) => {
       const magicToken =
@@ -990,6 +1005,8 @@ export function createApp(deps: GatherGateAppDeps) {
         next_reminder_at: r.next_reminder_at,
         purge_at: r.purge_at,
         due_at: r.due_at,
+        expires_at: r.expires_at,
+        legal_hold: r.legal_hold === 1,
         last_opened_at: r.last_opened_at,
         is_demo: r.is_demo === 1,
         created_at: r.created_at,
@@ -1009,8 +1026,9 @@ export function createApp(deps: GatherGateAppDeps) {
     };
 
     const demoCandidate =
-      enriched.find((r) => r.is_demo && !r.require_otp && r.status !== "completed" && r.status !== "purged") ??
-      enriched.find((r) => r.is_demo && r.status !== "purged");
+      enriched.find(
+        (r) => r.is_demo && !r.require_otp && r.status !== "completed" && r.status !== "purged" && r.status !== "expired"
+      ) ?? enriched.find((r) => r.is_demo && r.status !== "purged" && r.status !== "expired");
 
     return c.json({
       requests: enriched,
@@ -1042,6 +1060,7 @@ export function createApp(deps: GatherGateAppDeps) {
       maxReminders?: number;
       purgeAfterDays?: number;
       dueAt?: string | null;
+      expiresAt?: string | null;
     };
 
     if (
@@ -1075,6 +1094,20 @@ export function createApp(deps: GatherGateAppDeps) {
         return c.json({ error: "Invalid due date." }, 400);
       }
       dueAt = parsedDue.toISOString();
+    }
+    let expiresAt: string | null = null;
+    if (body.expiresAt !== undefined && body.expiresAt !== null && String(body.expiresAt).trim() !== "") {
+      if (typeof body.expiresAt !== "string") {
+        return c.json({ error: "Invalid expiry date." }, 400);
+      }
+      const parsedExpires = new Date(body.expiresAt.trim());
+      if (Number.isNaN(parsedExpires.getTime())) {
+        return c.json({ error: "Invalid expiry date." }, 400);
+      }
+      if (parsedExpires.getTime() <= nowFn()) {
+        return c.json({ error: "Expiry date must be in the future." }, 400);
+      }
+      expiresAt = parsedExpires.toISOString();
     }
     const clientSubject = body.clientSubject ? String(body.clientSubject).trim() : null;
     const welcomeNote = body.welcomeNote ? String(body.welcomeNote).trim() : null;
@@ -1130,6 +1163,7 @@ export function createApp(deps: GatherGateAppDeps) {
       maxReminders,
       purgeAfterDays,
       dueAt,
+      expiresAt,
       masterKey: config.masterKey,
       actor: auth.actor,
       actorBy: auth.actorLabel,
@@ -1177,7 +1211,7 @@ export function createApp(deps: GatherGateAppDeps) {
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
     const canExposePortalUrl = auth.kind === "session" || auth.scopes.has("requests:write");
-    const request = store.getRequestById(auth.workspace.id, c.req.param("id"));
+    const request = getFreshRequest(auth.workspace.id, c.req.param("id"));
     if (!request) return c.json({ error: "Not found" }, 404);
 
     const magicToken =
@@ -1239,6 +1273,7 @@ export function createApp(deps: GatherGateAppDeps) {
         ...safeRequest,
         require_otp: request.require_otp === 1,
         reminders_paused: request.reminders_paused === 1,
+        legal_hold: request.legal_hold === 1,
         is_demo: request.is_demo === 1,
       },
       portalUrl,
@@ -1296,7 +1331,7 @@ export function createApp(deps: GatherGateAppDeps) {
     const resolved = resolveScopedAuth(c, "requests:write");
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
-    const req = store.getRequestById(auth.workspace.id, c.req.param("id"));
+    const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
     if (!req) return c.json({ error: "Not found" }, 404);
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 409);
@@ -1310,7 +1345,7 @@ export function createApp(deps: GatherGateAppDeps) {
     const resolved = resolveScopedAuth(c, "requests:write");
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
-    const req = store.getRequestById(auth.workspace.id, c.req.param("id"));
+    const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
     if (!req) return c.json({ error: "Not found" }, 404);
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 409);
@@ -1403,35 +1438,205 @@ export function createApp(deps: GatherGateAppDeps) {
     const resolved = resolveScopedAuth(c, "requests:write");
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
-    const req = store.getRequestById(auth.workspace.id, c.req.param("id"));
+    const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
     if (!req) return c.json({ error: "Not found" }, 404);
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 409);
     }
 
-    const body = (await c.req.json().catch(() => ({}))) as { dueAt?: unknown };
-    let nextDue: string | null;
-    if (body.dueAt === null || body.dueAt === "") {
-      nextDue = null;
-    } else if (typeof body.dueAt === "string") {
-      const parsed = new Date(body.dueAt);
-      if (Number.isNaN(parsed.getTime())) {
-        return c.json({ error: "Invalid due date." }, 400);
-      }
-      nextDue = parsed.toISOString();
-    } else {
-      return c.json({ error: "Invalid due date." }, 400);
+    const rawBody = await c.req.json().catch(() => null);
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return c.json({ error: "Invalid request payload." }, 400);
+    }
+    const body = rawBody as { dueAt?: unknown; expiresAt?: unknown };
+    const hasDue = Object.prototype.hasOwnProperty.call(body, "dueAt");
+    const hasExpires = Object.prototype.hasOwnProperty.call(body, "expiresAt");
+    if (!hasDue && !hasExpires) {
+      return c.json({ error: "Provide dueAt or expiresAt to update." }, 400);
     }
 
-    store.updateRequestDueAt(auth.workspace.id, req.id, nextDue, auth.actorLabel, auth.actor);
-    return c.json({ ok: true, due_at: nextDue });
+    let nextDue: string | null = req.due_at;
+    if (hasDue) {
+      if (body.dueAt === null || body.dueAt === "") {
+        nextDue = null;
+      } else if (typeof body.dueAt === "string") {
+        const parsed = new Date(body.dueAt);
+        if (Number.isNaN(parsed.getTime())) {
+          return c.json({ error: "Invalid due date." }, 400);
+        }
+        nextDue = parsed.toISOString();
+      } else {
+        return c.json({ error: "Invalid due date." }, 400);
+      }
+    }
+
+    let nextExpires: string | null = req.expires_at;
+    if (hasExpires) {
+      if (body.expiresAt === null || body.expiresAt === "") {
+        nextExpires = null;
+      } else if (typeof body.expiresAt === "string") {
+        const parsed = new Date(body.expiresAt.trim());
+        if (Number.isNaN(parsed.getTime())) {
+          return c.json({ error: "Invalid expiry date." }, 400);
+        }
+        if (parsed.getTime() <= nowFn()) {
+          return c.json({ error: "Expiry date must be in the future." }, 400);
+        }
+        nextExpires = parsed.toISOString();
+      } else {
+        return c.json({ error: "Invalid expiry date." }, 400);
+      }
+    }
+
+    if (hasDue) {
+      store.updateRequestDueAt(auth.workspace.id, req.id, nextDue, auth.actorLabel, auth.actor);
+    }
+    if (hasExpires) {
+      store.updateRequestExpiry(auth.workspace.id, req.id, nextExpires, auth.actorLabel, auth.actor);
+    }
+    return c.json({ ok: true, due_at: nextDue, expires_at: nextExpires });
+  });
+
+  app.post("/api/requests/:id/legal-hold", async (c) => {
+    const auth = requireSessionOnly(c);
+    if (auth.error) return auth.error;
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      legalHold?: unknown;
+      reason?: unknown;
+    };
+    if (typeof body.legalHold !== "boolean") {
+      return c.json({ error: "Provide a legalHold boolean." }, 400);
+    }
+    let reason: string | undefined;
+    if (body.reason !== undefined && body.reason !== null) {
+      if (typeof body.reason !== "string") {
+        return c.json({ error: "Legal hold reason must be a string." }, 400);
+      }
+      const trimmed = body.reason.trim();
+      if (trimmed.length > 500) {
+        return c.json({ error: "Legal hold reason is limited to 500 characters." }, 400);
+      }
+      if (trimmed) reason = trimmed;
+    }
+
+    const res = store.setRequestLegalHold({
+      workspaceId: auth.workspace.id,
+      requestId: c.req.param("id"),
+      legalHold: body.legalHold,
+      reason,
+      actorEmail: auth.user.email,
+    });
+    if (!res.updated) {
+      if (res.error) return c.json({ error: res.error }, 409);
+      return c.json({ error: "Not found" }, 404);
+    }
+    return c.json({
+      ok: true,
+      legal_hold: res.request!.legal_hold === 1,
+    });
+  });
+
+  app.post("/api/requests/:id/shred", async (c) => {
+    const auth = requireSessionOnly(c);
+    if (auth.error) return auth.error;
+
+    const req = store.getRequestById(auth.workspace.id, c.req.param("id"));
+    if (!req) return c.json({ error: "Not found" }, 404);
+    if (req.status === "purged") {
+      return c.json({ error: "Request has already been shredded." }, 409);
+    }
+    if (req.legal_hold === 1) {
+      return c.json(
+        { error: "Legal hold is active on this request. Release the legal hold before shredding." },
+        409
+      );
+    }
+
+    const nowMs = nowFn();
+    const nowIso = new Date(nowMs).toISOString();
+    const uploads = store.listUploadsForRequest(req.id);
+    let filesDeleted = 0;
+    try {
+      for (const u of uploads) {
+        await storage.delete(u.storage_key);
+        store.markUploadPurged(u.id, nowIso);
+        filesDeleted += 1;
+      }
+    } catch {
+      return c.json({ error: "Could not delete encrypted files from storage." }, 502);
+    }
+
+    const targetUrl = auth.workspace.webhook_url?.trim() || "";
+    const purgedWebhook = targetUrl
+      ? {
+          workspaceId: auth.workspace.id,
+          targetUrl,
+          payloadJson: buildWebhookEventPayload({
+            store,
+            workspace: auth.workspace,
+            request: req,
+            event: "request.purged",
+            filesDeleted,
+            masterKey: config.masterKey,
+            baseUrl: config.baseUrl,
+            nowIso,
+          }),
+          maxAttempts: MAX_WEBHOOK_ATTEMPTS,
+        }
+      : null;
+
+    const shredded = store.markRequestShredded({
+      workspaceId: auth.workspace.id,
+      requestId: req.id,
+      actorEmail: auth.user.email,
+      filesDeleted,
+      nowIso,
+      purgedWebhook,
+    });
+    if (!shredded.shredded) {
+      if (shredded.reason === "legal_hold") {
+        return c.json(
+          { error: "Legal hold is active on this request. Release the legal hold before shredding." },
+          409
+        );
+      }
+      if (shredded.reason === "already_purged") {
+        return c.json({ error: "Request has already been shredded." }, 409);
+      }
+      return c.json({ error: "Not found" }, 404);
+    }
+
+    if (shredded.delivery) {
+      try {
+        await attemptWebhookDelivery({
+          store,
+          delivery: shredded.delivery,
+          masterKey: config.masterKey,
+          multiTenant: config.multiTenant,
+          fetchImpl: deps.fetchImpl,
+          lookupImpl: deps.lookupImpl,
+          nowMs,
+          workspaceOverride: auth.workspace,
+        });
+      } catch {
+        // Durable row remains queued for background retry.
+      }
+    }
+
+    return c.json({
+      ok: true,
+      status: "purged",
+      filesDeleted,
+      purged_at: nowIso,
+    });
   });
 
   app.post("/api/requests/:id/items", async (c) => {
     const resolved = resolveScopedAuth(c, "requests:write");
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
-    const req = store.getRequestById(auth.workspace.id, c.req.param("id"));
+    const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
     if (!req) return c.json({ error: "Not found" }, 404);
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 409);
@@ -1491,7 +1696,7 @@ export function createApp(deps: GatherGateAppDeps) {
     const note = String(body.note || "").trim();
 
     const item = store.getRequestItem(requestId, itemId);
-    const reqBefore = store.getRequestById(auth.workspace.id, requestId);
+    const reqBefore = getFreshRequest(auth.workspace.id, requestId);
     if (!reqBefore || !item) return c.json({ error: "Not found" }, 404);
     if (reqBefore.status === "purged" || reqBefore.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 409);
@@ -1566,7 +1771,7 @@ export function createApp(deps: GatherGateAppDeps) {
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
     const requestId = c.req.param("id");
-    const existing = store.getRequestById(auth.workspace.id, requestId);
+    const existing = getFreshRequest(auth.workspace.id, requestId);
     if (!existing) return c.json({ error: "Not found" }, 404);
     if (existing.status === "purged" || existing.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 409);
@@ -2531,9 +2736,23 @@ export function createApp(deps: GatherGateAppDeps) {
     return store.hasValidClientSession(req.id, cookieVal);
   }
 
+  function resolveClientRequest(token: string): RequestRow | undefined {
+    const req = store.getRequestByMagicToken(token);
+    if (!req) return undefined;
+    if (
+      req.is_demo === 0 &&
+      (req.status === "open" || req.status === "in_review") &&
+      req.expires_at &&
+      req.expires_at <= new Date(nowFn()).toISOString()
+    ) {
+      return store.expireRequestIfDue(req.id, new Date(nowFn()).toISOString()).request ?? req;
+    }
+    return req;
+  }
+
   app.get("/api/client/:token", async (c) => {
     const token = c.req.param("token");
-    const request = store.getRequestByMagicToken(token);
+    const request = resolveClientRequest(token);
     if (!request) return c.json({ error: "Invalid or expired checklist link." }, 404);
     const workspace = store.getWorkspaceById(request.workspace_id);
     if (!workspace) return c.json({ error: "Not found" }, 404);
@@ -2699,7 +2918,7 @@ export function createApp(deps: GatherGateAppDeps) {
     );
     if (limited) return limited;
 
-    const request = store.getRequestByMagicToken(token);
+    const request = resolveClientRequest(token);
     if (!request || request.status === "purged" || request.status === "expired") {
       return c.json({ error: "Not found" }, 404);
     }
@@ -2749,7 +2968,7 @@ export function createApp(deps: GatherGateAppDeps) {
     );
     if (limited) return limited;
 
-    const request = store.getRequestByMagicToken(token);
+    const request = resolveClientRequest(token);
     if (!request || request.status === "purged" || request.status === "expired") {
       return c.json({ error: "Not found" }, 404);
     }
@@ -2790,7 +3009,7 @@ export function createApp(deps: GatherGateAppDeps) {
   app.post("/api/client/:token/items/:itemId", async (c) => {
     const token = c.req.param("token");
     const itemId = c.req.param("itemId");
-    const request = store.getRequestByMagicToken(token);
+    const request = resolveClientRequest(token);
     if (
       !request ||
       request.status === "purged" ||
@@ -3069,7 +3288,7 @@ export function createApp(deps: GatherGateAppDeps) {
 
   /** Shared guard for client writes: open request, verified client, item not locked. */
   function resolveClientWrite(c: import("hono").Context<AppEnv>, itemId: string) {
-    const request = store.getRequestByMagicToken(c.req.param("token") ?? "");
+    const request = resolveClientRequest(c.req.param("token") ?? "");
     if (
       !request ||
       request.status === "purged" ||
@@ -3138,7 +3357,7 @@ export function createApp(deps: GatherGateAppDeps) {
   });
 
   app.delete("/api/client/:token/uploads/:uploadId", async (c) => {
-    const request = store.getRequestByMagicToken(c.req.param("token"));
+    const request = resolveClientRequest(c.req.param("token"));
     if (!request) return c.json({ error: "File not found" }, 404);
     if (request.status === "purged" || request.status === "completed" || request.status === "expired") {
       return c.json({ error: "Checklist is closed." }, 403);

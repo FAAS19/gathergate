@@ -59,6 +59,7 @@ export function NewRequestPage({
   const [clientName, setClientName] = useState(initialClientName);
   const [clientEmail, setClientEmail] = useState(initialClientEmail);
   const [dueAt, setDueAt] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
   const [cadence, setCadence] = useState("3");
   const [maxReminders, setMaxReminders] = useState("4");
   const [purgeAfterDays, setPurgeAfterDays] = useState(defaultPurgeDaysFor(false));
@@ -150,6 +151,7 @@ export function NewRequestPage({
           maxReminders: intervalDays === 0 ? 0 : Number(maxReminders),
           purgeAfterDays: Number(purgeAfterDays),
           dueAt: dueAt ? new Date(`${dueAt}T12:00:00Z`).toISOString() : null,
+          expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59Z`).toISOString() : null,
         }),
       });
       void onSessionRefresh();
@@ -338,7 +340,7 @@ export function NewRequestPage({
                 <CardTitle className="text-base">3. Follow-ups, OTP security & retention</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-3">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="cadence">Reminder cadence</Label>
                     <Select value={cadence} onValueChange={setCadence}>
@@ -364,6 +366,19 @@ export function NewRequestPage({
                       value={maxReminders}
                       onChange={(e) => setMaxReminders(e.target.value)}
                     />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="expiresAt">Link expiry (optional)</Label>
+                    <Input
+                      id="expiresAt"
+                      type="date"
+                      min={new Date().toISOString().slice(0, 10)}
+                      value={expiresAt}
+                      onChange={(e) => setExpiresAt(e.target.value)}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Closes the link automatically at 23:59 UTC and schedules purge.
+                    </p>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="purgeAfterDays">Auto-purge (days)</Label>

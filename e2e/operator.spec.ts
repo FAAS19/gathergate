@@ -256,6 +256,28 @@ test("operator creates, customises, reviews via continuous preview, verifies ZIP
   await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
   await page.getByRole("button", { name: "Expand sidebar" }).click();
 
+  // 10. Request lifecycle controls: link expiry, audited legal hold, and manual Shred now
+  await page.goto(`/requests/${requestId}`);
+  await page.getByRole("button", { name: "Legal hold" }).click();
+  const holdDialog = page.getByRole("dialog", { name: "Place pack under legal hold" });
+  await holdDialog.getByLabel("Audit note / reference (optional)").fill("ATO review #2026-41");
+  await holdDialog.getByRole("button", { name: "Enable legal hold" }).click();
+  await expect(page.getByText("Legal hold", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shred now" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Release legal hold" }).click();
+  await page.getByRole("dialog", { name: "Release legal hold" }).getByRole("button", { name: "Release hold" }).click();
+  await expect(page.getByRole("button", { name: "Shred now" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Shred now" }).click();
+  await page.getByRole("alertdialog", { name: "Shred this pack now?" }).getByRole("button", { name: "Shred permanently" }).click();
+  await expect(page.getByText("Purged", { exact: true }).first()).toBeVisible();
+
+  await page.getByRole("tab", { name: /Audit Timeline/ }).click();
+  await expect(page.getByText("Admin enabled legal hold (auto-purge paused)")).toBeVisible();
+  await expect(page.getByText("Admin released legal hold")).toBeVisible();
+  await expect(page.getByText("Operator shredded pack immediately")).toBeVisible();
+
   expect(errors).toEqual([]);
 });
 

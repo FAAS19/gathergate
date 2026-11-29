@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS requests (
   last_opened_at TEXT,
   last_manual_reminder_at TEXT,
   overdue_notified_at TEXT,
+  expires_at TEXT,
+  legal_hold INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -334,6 +336,19 @@ const MIGRATIONS: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
         CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_ws ON webhook_deliveries(workspace_id, created_at DESC);
       `);
+    },
+  },
+  {
+    version: 6,
+    name: "006_request_lifecycle_controls",
+    up: (db) => {
+      ensureColumns(db, {
+        requests: [
+          ["expires_at", "TEXT"],
+          ["legal_hold", "INTEGER NOT NULL DEFAULT 0"],
+        ],
+      });
+      db.exec("CREATE INDEX IF NOT EXISTS idx_requests_expires ON requests(status, expires_at);");
     },
   },
 ];

@@ -7,6 +7,28 @@ import {
   MAX_WEBHOOK_ATTEMPTS,
 } from "./webhook.js";
 
+export function runExpirySweep(params: {
+  store: Store;
+  nowIso?: string;
+}): { requestsExpired: number } {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const due = params.store.listExpiredDueRequests(nowIso);
+  let requestsExpired = 0;
+
+  for (const req of due) {
+    try {
+      const res = params.store.expireRequestIfDue(req.id, nowIso);
+      if (res.expired) {
+        requestsExpired += 1;
+      }
+    } catch (err) {
+      console.error(`[GatherGate Cron] expiry failed for request ${req.id}:`, err);
+    }
+  }
+
+  return { requestsExpired };
+}
+
 export async function runPurgeSweep(params: {
   store: Store;
   storage: StorageAdapter;

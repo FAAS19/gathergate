@@ -237,6 +237,10 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           type: "string",
           description: "Optional ISO 8601 deadline timestamp.",
         },
+        expires_at: {
+          type: "string",
+          description: "Optional ISO 8601 link expiry timestamp after which the magic link closes automatically.",
+        },
         require_otp: {
           type: "boolean",
           description: "Require 6-digit email OTP before the client opens the pack (recommended for sensitive packs).",
@@ -420,6 +424,8 @@ function serializeRequestSummary(
     status: row.status,
     require_otp: row.require_otp === 1,
     due_at: row.due_at,
+    expires_at: row.expires_at,
+    legal_hold: row.legal_hold === 1,
     created_at: row.created_at,
     last_opened_at: row.last_opened_at,
     reminders_sent: row.reminders_sent,
@@ -880,6 +886,7 @@ async function executeMcpTool(
     }
     const limit = args.limit === undefined ? 20 : args.limit;
 
+    store.expireDueRequestsForWorkspace(auth.workspace.id, new Date(nowFn()).toISOString());
     const rows = store
       .listRequests(auth.workspace.id)
       .filter((r) => !statusFilter || r.status === statusFilter)
@@ -896,8 +903,16 @@ async function executeMcpTool(
     const requestId = typeof args.request_id === "string" ? args.request_id.trim() : "";
     if (!requestId) return toolErr("request_id is required.");
 
-    const req = store.getRequestById(auth.workspace.id, requestId);
+    let req = store.getRequestById(auth.workspace.id, requestId);
     if (!req) return toolErr("Request not found.");
+    if (
+      req.is_demo === 0 &&
+      (req.status === "open" || req.status === "in_review") &&
+      req.expires_at &&
+      req.expires_at <= new Date(nowFn()).toISOString()
+    ) {
+      req = store.expireRequestIfDue(req.id, new Date(nowFn()).toISOString()).request ?? req;
+    }
 
     const rawItems = store.listRequestItems(req.id);
     const uploads = store.listUploadsForRequest(req.id);
@@ -933,6 +948,8 @@ async function executeMcpTool(
       status: req.status,
       require_otp: req.require_otp === 1,
       due_at: req.due_at,
+      expires_at: req.expires_at,
+      legal_hold: req.legal_hold === 1,
       created_at: req.created_at,
       last_opened_at: req.last_opened_at,
       reminders_sent: req.reminders_sent,
@@ -972,6 +989,7 @@ async function executeMcpTool(
     const cutoffIso = new Date(nowMs + withinDays * 86400_000).toISOString();
     const nowIso = new Date(nowMs).toISOString();
 
+    store.expireDueRequestsForWorkspace(auth.workspace.id, nowIso);
     const rows = store
       .listRequests(auth.workspace.id)
       .filter(
@@ -1050,6 +1068,17 @@ async function executeMcpTool(
       dueAt = parsedIso;
     }
 
+    let expiresAt: string | null = null;
+    if (args.expires_at !== undefined && args.expires_at !== null && args.expires_at !== "") {
+      if (typeof args.expires_at !== "string") return toolErr("expires_at must be an ISO 8601 string or null.");
+      const parsedIso = parseStrictIsoDate(args.expires_at);
+      if (!parsedIso) return toolErr("Invalid expires_at timestamp.");
+      if (Date.parse(parsedIso) <= nowFn()) {
+        return toolErr("expires_at timestamp must be in the future.");
+      }
+      expiresAt = parsedIso;
+    }
+
     const template = store.getTemplate(auth.workspace.id, templateId);
     if (!template) return toolErr("Template not found in this workspace.");
 
@@ -1084,6 +1113,7 @@ async function executeMcpTool(
       maxReminders: 4,
       purgeAfterDays,
       dueAt,
+      expiresAt,
       masterKey: config.masterKey,
       actor: "api_key",
       actorBy: actorLabel,
@@ -1141,6 +1171,7 @@ async function executeMcpTool(
       item_count: items.length,
       require_otp: requireOtp,
       due_at: dueAt,
+      expires_at: expiresAt,
       invite_sent: inviteSent,
       ...(inviteError ? { invite_error: inviteError } : {}),
       review_url: `${config.baseUrl}/requests/${request.id}`,
@@ -1151,8 +1182,16 @@ async function executeMcpTool(
     const requestId = typeof args.request_id === "string" ? args.request_id.trim() : "";
     if (!requestId) return toolErr("request_id is required.");
 
-    const req = store.getRequestById(auth.workspace.id, requestId);
+    let req = store.getRequestById(auth.workspace.id, requestId);
     if (!req) return toolErr("Request not found.");
+    if (
+      req.is_demo === 0 &&
+      (req.status === "open" || req.status === "in_review") &&
+      req.expires_at &&
+      req.expires_at <= new Date(nowFn()).toISOString()
+    ) {
+      req = store.expireRequestIfDue(req.id, new Date(nowFn()).toISOString()).request ?? req;
+    }
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       return toolErr("Checklist is closed.");
     }
@@ -1242,8 +1281,16 @@ async function executeMcpTool(
     const requestId = typeof args.request_id === "string" ? args.request_id.trim() : "";
     if (!requestId) return toolErr("request_id is required.");
 
-    const req = store.getRequestById(auth.workspace.id, requestId);
+    let req = store.getRequestById(auth.workspace.id, requestId);
     if (!req) return toolErr("Request not found.");
+    if (
+      req.is_demo === 0 &&
+      (req.status === "open" || req.status === "in_review") &&
+      req.expires_at &&
+      req.expires_at <= new Date(nowFn()).toISOString()
+    ) {
+      req = store.expireRequestIfDue(req.id, new Date(nowFn()).toISOString()).request ?? req;
+    }
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       return toolErr("Checklist is closed.");
     }

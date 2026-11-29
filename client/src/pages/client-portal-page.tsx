@@ -319,12 +319,17 @@ export function ClientPortalPage() {
   }
 
   if (loadError || !data) {
+    const isExpired = loadError === "This checklist link has expired.";
     return (
       <CenteredShell>
         <div className="max-w-sm text-center">
-          <h1 className="text-xl font-semibold tracking-tight">This link isn't working</h1>
+          <h1 className="text-xl font-semibold tracking-tight">
+            {isExpired ? "This checklist link has expired" : "This link isn't working"}
+          </h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            It may have expired or been replaced. Ask the person who sent it for a new link.
+            {isExpired
+              ? "The submission window for this link has closed. Ask the person who sent it for a new link."
+              : "It may have expired or been replaced. Ask the person who sent it for a new link."}
           </p>
         </div>
       </CenteredShell>

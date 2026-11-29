@@ -22,7 +22,7 @@ import {
   writeClientConfig,
 } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
-import { openDatabase } from "../src/db/client.js";
+import { LATEST_SCHEMA_VERSION, openDatabase } from "../src/db/client.js";
 
 function extractCookie(setCookieHeader: string | null, name: string): string {
   assert.ok(setCookieHeader, `Expected Set-Cookie containing ${name}`);
@@ -931,7 +931,7 @@ test("CLI hardening: WAL checkpoint updates header schema_v and compiled dist/in
     });
     const dbCheck = report.checks.find((c) => c.name === "database");
     assert.equal(dbCheck?.status, "ok");
-    assert.match(dbCheck?.detail ?? "", /schema_v=5/);
+    assert.match(dbCheck?.detail ?? "", new RegExp(`schema_v=${LATEST_SCHEMA_VERSION}\\b`));
 
     const compiledEntry = path.resolve("dist", "index.js");
     if (fs.existsSync(compiledEntry)) {

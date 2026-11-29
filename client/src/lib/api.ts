@@ -93,6 +93,8 @@ export interface RequestSummaryDto {
   next_reminder_at: string | null;
   purge_at: string | null;
   due_at: string | null;
+  expires_at: string | null;
+  legal_hold: boolean;
   last_opened_at: string | null;
   is_demo: boolean;
   created_at: string;
@@ -180,6 +182,8 @@ export interface RequestDetailResponse {
     purge_after_days: number;
     purge_at: string | null;
     due_at: string | null;
+    expires_at: string | null;
+    legal_hold: boolean;
     last_opened_at: string | null;
     last_manual_reminder_at?: string | null;
     completed_at: string | null;
