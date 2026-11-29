@@ -182,7 +182,7 @@ td { font-size: 13.5px; padding: 13px 8px; border-bottom: 1px solid #EDF1EE; col
 function buildSocialPreviewHtml(fontCss, dashboardDarkDataUrl, backdropDataUrl) {
   const bgCss = backdropDataUrl
     ? `background-image: linear-gradient(90deg, rgba(9,9,11,0.94) 0%, rgba(9,9,11,0.78) 46%, rgba(9,9,11,0.48) 100%), url("${backdropDataUrl}"); background-size: cover; background-position: center;`
-    : `background: radial-gradient(circle at 82% 20%, rgba(34,168,130,0.16), transparent 52%), #09090B;`;
+    : `background: radial-gradient(circle at 74% 22%, rgba(34,168,130,0.16), transparent 54%), #09090B;`;
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><style>
@@ -193,30 +193,31 @@ body {
   ${bgCss}
   color: #FAFAFA;
   font-family: "Inter Variable", system-ui, sans-serif;
-  display: grid; grid-template-columns: 394px 1fr; align-items: center;
-  padding: 40px 40px 40px 48px; gap: 30px;
+  display: grid; grid-template-columns: 326px 1fr; align-items: center;
+  padding: 40px 128px; gap: 28px;
 }
-.brand { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; }
-.brand-name { font-size: 18px; font-weight: 600; letter-spacing: -0.025em; color: #FAFAFA; }
-h1 { font-size: 39px; line-height: 1.06; font-weight: 650; letter-spacing: -0.035em; color: #FAFAFA; }
-p { margin-top: 15px; font-size: 14px; line-height: 1.55; color: #A1A1AA; max-width: 38ch; }
+.brand { display: flex; align-items: center; gap: 9px; margin-bottom: 16px; }
+.brand svg { width: 26px; height: 26px; flex-shrink: 0; }
+.brand-name { font-size: 16.5px; font-weight: 600; letter-spacing: -0.025em; color: #FAFAFA; }
+h1 { font-size: 32px; line-height: 1.07; font-weight: 650; letter-spacing: -0.035em; color: #FAFAFA; }
+p { margin-top: 13px; font-size: 13px; line-height: 1.52; color: #A1A1AA; max-width: 34ch; }
 .specs {
-  margin-top: 24px; padding-top: 15px; border-top: 1px solid rgba(255,255,255,0.10);
-  font-family: "Geist Mono", monospace; font-size: 10.75px; letter-spacing: 0.01em; color: #D4D4D8;
-  display: flex; align-items: center; gap: 8.5px; white-space: nowrap;
+  margin-top: 20px; padding-top: 13px; border-top: 1px solid rgba(255,255,255,0.10);
+  font-family: "Geist Mono", monospace; font-size: 10px; letter-spacing: 0.01em; color: #D4D4D8;
+  display: flex; align-items: center; gap: 6.5px; white-space: nowrap;
 }
 .dot-accent { color: #22A882; }
 .frame {
-  background: #121215; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; overflow: hidden;
+  background: #121215; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; overflow: hidden;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(34, 168, 130, 0.14);
   display: flex; flex-direction: column;
 }
 .bar {
-  height: 26px; background: #18181B; border-bottom: 1px solid rgba(255,255,255,0.08);
-  display: flex; align-items: center; padding: 0 12px; gap: 6px;
-  font-family: "Geist Mono", monospace; font-size: 10px; color: #A1A1AA;
+  height: 24px; background: #18181B; border-bottom: 1px solid rgba(255,255,255,0.08);
+  display: flex; align-items: center; padding: 0 10px; gap: 5px;
+  font-family: "Geist Mono", monospace; font-size: 9.5px; color: #A1A1AA;
 }
-.dot { width: 7.5px; height: 7.5px; border-radius: 999px; background: #3F3F46; }
+.dot { width: 6.5px; height: 6.5px; border-radius: 999px; background: #3F3F46; }
 .shot { width: 100%; height: auto; display: block; }
 </style></head>
 <body>
@@ -225,7 +226,7 @@ p { margin-top: 15px; font-size: 14px; line-height: 1.55; color: #A1A1AA; max-wi
       ${BRAND_MARK_DARK_SVG}
       <span class="brand-name">GatherGate</span>
     </div>
-    <h1>Client intake without the chase.</h1>
+    <h1>Client intake<br>without the chase.</h1>
     <p>Self-hosted magic-link checklists, deterministic statutory validation, AES-256-GCM encryption, and keyboard review.</p>
     <div class="specs">
       <span>MIT</span><span class="dot-accent">·</span>
@@ -526,6 +527,7 @@ elif mode == "demo_webp":
 }
 
 async function main() {
+  const socialOnly = process.argv.includes("--social-only");
   fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
   fs.mkdirSync(GH_ASSETS_DIR, { recursive: true });
 
@@ -539,6 +541,26 @@ async function main() {
   let browser;
 
   try {
+    if (socialOnly) {
+      browser = await chromium.launch();
+      const fontCss = loadFontFaceCss();
+      const dashboardDarkDataUrl = imgDataUrl(path.join(GH_ASSETS_DIR, "dashboard-dark.png"));
+      const backdropOverride = process.env.GG_DARK_BACKDROP ? imgDataUrl(process.env.GG_DARK_BACKDROP) : null;
+      const siteSocialPath = path.join(PUBLIC_DIR, "social-preview.png");
+      await renderHtmlCard(browser, {
+        width: 1080,
+        height: 540,
+        html: buildSocialPreviewHtml(fontCss, dashboardDarkDataUrl, backdropOverride),
+        outputPath: siteSocialPath,
+        deviceScaleFactor: 2,
+      });
+      const socialJpgOut = process.env.GG_SOCIAL_JPG_OUT || "";
+      runPythonMediaPipeline(["optimize_social", siteSocialPath, socialJpgOut]);
+      fs.copyFileSync(siteSocialPath, path.join(GH_ASSETS_DIR, "social-preview.png"));
+      console.log("Regenerated social-preview.png (2160x1080 with horizontal safe zone).");
+      return;
+    }
+
     const config = loadConfig({
       NODE_ENV: "test",
       PORT: String(PORT),
