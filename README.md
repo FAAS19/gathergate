@@ -81,6 +81,12 @@ Or deploy on persistent container hosts with 1-click templates: [Render Blueprin
 
 When `MASTER_KEY` is unset, GatherGate generates a 32-byte key at `DATA_DIR/.master.key` and displays a banner until you move `MASTER_KEY` into your environment (see [`.env.example`](.env.example)). Open `http://127.0.0.1:3080` to initialise your workspace.
 
+### Production Self-Hosting Notes
+
+- **Protect `MASTER_KEY` separately:** Store `MASTER_KEY` in a secret manager or host environment variable, separate from SQLite and blob backups. Backups cannot be decrypted without it, and storing it alongside backups defeats encryption at rest.
+- **Verify outbound email authentication:** Configure SMTP (`EMAIL_BACKEND=smtp`) or Resend (`EMAIL_BACKEND=resend`) with verified SPF, DKIM, and DMARC records on your sending domain so magic-link and reminder emails land in client inboxes.
+- **Terminate TLS at a reverse proxy:** Run behind Caddy, Nginx, or Cloudflare Tunnel with `TRUST_PROXY=true` and `BASE_URL=https://your-domain`.
+
 ## Product Tour
 
 **Operator Console** (`J`/`K` row selection and `Enter` to open requests from the console, `Space`/`A`/`R` review triage inside `ReviewSheet`, unified status filters, and automated reminder counters; toggles between dark zinc and Daylight themes and adapts automatically to your GitHub theme):
