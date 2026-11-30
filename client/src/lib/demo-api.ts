@@ -750,7 +750,162 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
       uploads: [],
     }));
 
-  // 1. Claire Nguyen (req_demo_tax, token "demo-tax")
+  // 1. Northwind Studio LLC (req_demo_w9, token "demo-w9") - US Contractor W-9 & Onboarding Pack
+  const r0Created = new Date(nowMs - 6 * 3600_000).toISOString();
+  const r0Specs: TemplateItemSpec[] = [
+    {
+      section: "Business & Tax Details",
+      label: "Primary Accounts Email",
+      helpText: "Email address for remittance notices and onboarding updates.",
+      kind: "text",
+      required: true,
+      validator: "email",
+      slug: "accounts-email",
+    },
+    {
+      section: "Business & Tax Details",
+      label: "IRS Employer Identification Number (EIN)",
+      helpText: "9-digit IRS EIN formatted as XX-XXXXXXX.",
+      kind: "text",
+      required: true,
+      validator: "us_ein",
+      slug: "irs-ein",
+    },
+    {
+      section: "Business & Tax Details",
+      label: "US ACH ABA Routing Number",
+      helpText: "9-digit US Federal Reserve ABA routing number verified via mod-10.",
+      kind: "text",
+      required: true,
+      validator: "us_routing_aba",
+      slug: "aba-routing",
+    },
+    {
+      section: "Compliance & Tax Forms",
+      label: "Signed IRS Form W-9 (PDF)",
+      helpText: "Upload the completed and signed W-9 form for vendor onboarding.",
+      kind: "file",
+      required: true,
+      validator: "none",
+      allowedGroups: ["pdf"],
+      maxFileMb: 15,
+      multiple: false,
+      slug: "signed-w9",
+    },
+    {
+      section: "Compliance & Tax Forms",
+      label: "Company Portfolio or Billing Portal URL",
+      helpText: "Optional public website URL starting with https://.",
+      kind: "text",
+      required: false,
+      validator: "url",
+      slug: "company-url",
+    },
+    {
+      section: "Sign-Off",
+      label: "Vendor Onboarding Authorisation",
+      helpText: "I confirm the tax and settlement banking details supplied are current and accurate.",
+      kind: "checkbox",
+      required: true,
+      validator: "none",
+      slug: "vendor-authorisation",
+    },
+  ];
+  const r0Items = makeItems("req_demo_w9", r0Specs, r0Created);
+
+  const r0Email = r0Items.find((i) => i.config.slug === "accounts-email");
+  if (r0Email) {
+    r0Email.rawValue = "billing@northwindstudio.example.com";
+    r0Email.status = "approved";
+  }
+  const r0Ein = r0Items.find((i) => i.validator === "us_ein");
+  if (r0Ein) {
+    r0Ein.rawValue = "12-3456789";
+    r0Ein.status = "approved";
+  }
+  const r0Aba = r0Items.find((i) => i.validator === "us_routing_aba");
+  if (r0Aba) {
+    r0Aba.rawValue = "021000021";
+    r0Aba.status = "submitted";
+  }
+  const r0W9 = r0Items.find((i) => i.config.slug === "signed-w9");
+  if (r0W9) {
+    const w9Blob = createSamplePdfBlob("IRS Form W-9 Request for Taxpayer Identification", [
+      "Vendor: Northwind Studio LLC",
+      "Federal Tax Classification: Limited Liability Company (S-Corp)",
+      "EIN: 12-3456789",
+      "ACH Routing (ABA): 021000021",
+      "Signed: Jordan Ellis, Managing Partner",
+    ]);
+    const uplId = "upl_demo_w9_form";
+    blobs.set(uplId, w9Blob);
+    r0W9.uploads.push({
+      id: uplId,
+      original_name: "Northwind-Studio-Signed-W9.pdf",
+      canonical_name: "northwind-studio-llc_signed-w9_01.pdf",
+      detected_mime: "application/pdf",
+      size_bytes: w9Blob.size,
+      sha256: syntheticSha256(uplId),
+      created_at: r0Created,
+    });
+    r0W9.status = "submitted";
+  }
+
+  const reqUsContractor: DemoRequestRecord = {
+    id: "req_demo_w9",
+    magicToken: "demo-w9",
+    title: "US Contractor W-9 & Onboarding Pack",
+    client_name: "Northwind Studio LLC",
+    client_email: "billing@northwindstudio.example.com",
+    client_subject: "W-9 and ACH details for Northwind Studio LLC",
+    welcome_note: "Please confirm your IRS EIN, ACH routing number, and upload your signed W-9.",
+    status: "open",
+    require_otp: false,
+    reminder_interval_days: 3,
+    max_reminders: 4,
+    reminders_sent: 0,
+    reminders_paused: false,
+    next_reminder_at: addDaysIso(nowIso, 3),
+    purge_after_days: 30,
+    purge_at: null,
+    due_at: addDaysIso(nowIso, 4),
+    last_opened_at: new Date(nowMs - 45 * 60_000).toISOString(),
+    last_manual_reminder_at: null,
+    completed_at: null,
+    is_demo: true,
+    created_at: r0Created,
+    items: r0Items,
+    auditEvents: [
+      {
+        id: "aud_demo_w9_3",
+        actor: "client",
+        action: "item.files_uploaded",
+        meta_json: JSON.stringify({ itemId: r0W9?.id, count: 1 }),
+        created_at: new Date(nowMs - 40 * 60_000).toISOString(),
+      },
+      {
+        id: "aud_demo_w9_2",
+        actor: "system",
+        action: "invite.sent",
+        meta_json: JSON.stringify({ to: "billing@northwindstudio.example.com" }),
+        created_at: r0Created,
+      },
+      {
+        id: "aud_demo_w9_1",
+        actor: "operator",
+        action: "request.created",
+        meta_json: JSON.stringify({
+          clientEmail: "billing@northwindstudio.example.com",
+          itemCount: r0Items.length,
+          requireOtp: false,
+          isDemo: true,
+        }),
+        created_at: r0Created,
+      },
+    ],
+  };
+
+  // 2. Claire Nguyen (req_demo_tax, token "demo-tax")
   const r1Created = new Date(nowMs - 14 * 3600_000).toISOString();
   const r1Items = makeItems("req_demo_tax", tplTax.items, r1Created);
 
@@ -875,7 +1030,7 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     ],
   };
 
-  // 2. Harbourline Plumbing Pty Ltd (req_demo_bas, token "demo-bas")
+  // 3. Harbourline Plumbing Pty Ltd (req_demo_bas, token "demo-bas")
   const r2Created = new Date(nowMs - 36 * 3600_000).toISOString();
   const r2Items = makeItems("req_demo_bas", tplBas.items, r2Created);
 
@@ -955,7 +1110,7 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     ],
   };
 
-  // 3. Marcus Okafor (req_demo_health, token "demo-health")
+  // 4. Marcus Okafor (req_demo_health, token "demo-health")
   const r3Created = new Date(nowMs - 72 * 3600_000).toISOString();
   const r3Completed = new Date(nowMs - 24 * 3600_000).toISOString();
   const r3Items = makeItems("req_demo_health", tplHealth.items, r3Created);
@@ -1044,11 +1199,37 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     ],
   };
 
+  const w9Url = outboxPortalUrl("demo-w9");
   const taxUrl = outboxPortalUrl("demo-tax");
   const basUrl = outboxPortalUrl("demo-bas");
   const healthUrl = outboxPortalUrl("demo-health");
 
   const outbox: OutboxEmailDto[] = [
+    {
+      id: "eml_demo_5",
+      request_id: "req_demo_w9",
+      recipient: "billing@northwindstudio.example.com",
+      subject: "W-9 and ACH details for Northwind Studio LLC",
+      text_body: [
+        "Hi Northwind Studio LLC,",
+        "",
+        'Harbour Advisory has asked for 6 items for "US Contractor W-9 & Onboarding Pack".',
+        "",
+        "Open your secure checklist:",
+        w9Url,
+      ].join("\n"),
+      html_body: renderEmailHtml({
+        brandName: "Harbour Advisory",
+        accentColor: "#0F5243",
+        heading: "US Contractor W-9 & Onboarding Pack",
+        bodyHtml:
+          "<p>Hi Northwind Studio LLC,</p><p>Harbour Advisory has asked for 6 items. Please confirm your IRS EIN, ACH routing number, and upload your signed W-9.</p>",
+        cta: { label: "Open checklist", url: w9Url },
+      }),
+      kind: "invite",
+      is_demo: 1,
+      created_at: r0Created,
+    },
     {
       id: "eml_demo_4",
       request_id: "req_demo_tax",
@@ -1157,7 +1338,7 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
   ];
 
   return {
-    requests: [reqTax, reqBas, reqHealth],
+    requests: [reqUsContractor, reqTax, reqBas, reqHealth],
     outbox,
   };
 }

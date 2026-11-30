@@ -207,7 +207,11 @@ describe("demo-validators & demo-api", () => {
     resetDemoState();
 
     const restored = await demoApiJson<RequestsListResponse>("/api/requests");
-    expect(restored.requests).toHaveLength(3);
+    expect(restored.requests).toHaveLength(4);
+    expect(restored.requests[0].id).toBe("req_demo_w9");
+    expect(restored.requests[0].title).toBe("US Contractor W-9 & Onboarding Pack");
+    const w9Preview = await demoApiBlob("/api/uploads/upl_demo_w9_form/preview");
+    expect(w9Preview.type).toBe("application/pdf");
     const taxPortal = await demoApiJson<ClientPortalResponse>("/api/client/demo-tax");
     expect(taxPortal.requiresOtp).toBe(true);
   });

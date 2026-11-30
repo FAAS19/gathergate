@@ -1,0 +1,28 @@
+# Smithery configuration for GatherGate's stdio MCP bridge (matches server.json).
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required:
+      - GATHERGATE_API_KEY
+    properties:
+      GATHERGATE_URL:
+        type: string
+        default: http://127.0.0.1:3080
+        description: >-
+          Optional base URL of your self-hosted GatherGate instance
+          (defaults to http://127.0.0.1:3080).
+      GATHERGATE_API_KEY:
+        type: string
+        description: >-
+          Scoped workspace API key (gg_live_...) with mcp:read (plus optional
+          requests:write for creating packs or sending reminders).
+  commandFunction: |-
+    (config) => ({
+      command: "npx",
+      args: ["-y", "gathergate", "mcp"],
+      env: {
+        GATHERGATE_URL: config.GATHERGATE_URL || "http://127.0.0.1:3080",
+        GATHERGATE_API_KEY: config.GATHERGATE_API_KEY,
+      },
+    })
