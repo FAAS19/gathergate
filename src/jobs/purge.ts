@@ -47,40 +47,47 @@ export async function runPurgeSweep(params: {
 
   for (const req of due) {
     try {
-      const uploads = params.store.listUploadsForRequest(req.id);
-      let reqFilesDeleted = 0;
-      for (const u of uploads) {
-        await params.storage.delete(u.storage_key);
-        params.store.markUploadPurged(u.id, nowIso);
-        filesDeleted += 1;
-        reqFilesDeleted += 1;
-      }
-
       const workspace = params.masterKey ? params.store.getWorkspaceById(req.workspace_id) : undefined;
       const targetUrl = workspace?.webhook_url?.trim() || "";
-      const purgedWebhook =
-        params.masterKey && workspace && targetUrl
-          ? {
-              workspaceId: workspace.id,
-              targetUrl,
-              payloadJson: buildWebhookEventPayload({
-                store: params.store,
-                workspace,
-                request: req,
-                event: "request.purged",
-                filesDeleted: reqFilesDeleted,
-                masterKey: params.masterKey,
-                baseUrl: params.baseUrl ?? "",
-                nowIso,
-              }),
-              maxAttempts: MAX_WEBHOOK_ATTEMPTS,
-            }
-          : null;
 
-      // Atomically shred prior PII/deliveries, mark purged, and enqueue metadata-only request.purged.
-      const { finalized, delivery } = params.store.markRequestPurged(req.id, nowIso, purgedWebhook);
+      // Atomically verify legal_hold=0, capture storage keys, crypto-shred DB key material/PII,
+      // transition status to purged, and enqueue metadata-only request.purged before async blob deletes.
+      const { finalized, storageKeys, delivery } = params.store.markRequestPurged(
+        req.id,
+        nowIso,
+        (lockedReq, filesCount) =>
+          params.masterKey && workspace && targetUrl
+            ? {
+                workspaceId: workspace.id,
+                targetUrl,
+                payloadJson: buildWebhookEventPayload({
+                  store: params.store,
+                  workspace,
+                  request: lockedReq,
+                  event: "request.purged",
+                  filesDeleted: filesCount,
+                  masterKey: params.masterKey,
+                  baseUrl: params.baseUrl ?? "",
+                  nowIso,
+                }),
+                maxAttempts: MAX_WEBHOOK_ATTEMPTS,
+              }
+            : null
+      );
       if (!finalized) continue;
       requestsPurged += 1;
+
+      for (const storageKey of storageKeys) {
+        try {
+          await params.storage.delete(storageKey);
+          filesDeleted += 1;
+        } catch (err) {
+          console.error(
+            `[GatherGate Cron] blob delete failed after cryptographic erasure for request ${req.id} (${storageKey}):`,
+            err
+          );
+        }
+      }
 
       if (delivery && params.masterKey && workspace) {
         await attemptWebhookDelivery({

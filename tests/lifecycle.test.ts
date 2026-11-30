@@ -401,8 +401,24 @@ test("Lifecycle: admin-only audited legal hold pauses purge/shred, and manual 'S
     assert.equal(shredJson.status, "purged");
     assert.equal(shredJson.filesDeleted, 1);
 
-    // Encrypted blob deleted from disk & item values/outbox/tokens shredded
+    // Encrypted blob deleted from disk & per-upload crypto key material + item values/outbox/tokens shredded
     assert.equal(fs.existsSync(path.join(ctx.config.dataDir, "blobs", blobKey)), false);
+    const purgedUploadRow = ctx.db
+      .prepare("SELECT storage_key, enc_iv, enc_tag, enc_salt, sha256, purged_at FROM uploads WHERE id = ?")
+      .get(uploadsBefore[0].id) as {
+      storage_key: string;
+      enc_iv: string;
+      enc_tag: string;
+      enc_salt: string;
+      sha256: string;
+      purged_at: string | null;
+    };
+    assert.ok(purgedUploadRow.purged_at);
+    assert.equal(purgedUploadRow.storage_key, "");
+    assert.equal(purgedUploadRow.enc_iv, "");
+    assert.equal(purgedUploadRow.enc_tag, "");
+    assert.equal(purgedUploadRow.enc_salt, "");
+    assert.equal(purgedUploadRow.sha256, "");
     const shreddedItem = ctx.store.getRequestItem(reqId, tfnItem.id)!;
     assert.equal(shreddedItem.value_encrypted, null);
     assert.equal(
@@ -448,3 +464,75 @@ test("Lifecycle: admin-only audited legal hold pauses purge/shred, and manual 'S
     ctx.cleanup();
   }
 });
+
+test("Lifecycle hardening: rejects non-4-digit expiry years, blocks overdue claim and client writes past expires_at", async () => {
+  const ctx = await bootLifecycleApp();
+  try {
+    // 1. Expanded-year ISO string rejected on POST /api/requests
+    const badCreate = await ctx.app.request("/api/requests", {
+      method: "POST",
+      headers: { cookie: ctx.cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Expanded Year Test",
+        clientName: "Dana",
+        clientEmail: "dana@example.com",
+        requireOtp: false,
+        expiresAt: "+010000-01-01T00:00:00.000Z",
+        items: [{ label: "Notes", kind: "text", validator: "none", required: true }],
+      }),
+    });
+    assert.equal(badCreate.status, 400);
+
+    // Create valid request with dueAt and expiresAt 2 hours from now
+    const dueIso = new Date(ctx.nowMs() + 60 * 60_000).toISOString();
+    const expiresIso = new Date(ctx.nowMs() + 2 * 60 * 60_000).toISOString();
+    const createRes = await ctx.app.request("/api/requests", {
+      method: "POST",
+      headers: { cookie: ctx.cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Boundary Test",
+        clientName: "Dana",
+        clientEmail: "dana@example.com",
+        requireOtp: false,
+        dueAt: dueIso,
+        expiresAt: expiresIso,
+        items: [{ label: "Notes", kind: "text", validator: "none", required: true }],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { id: reqId } = (await createRes.json()) as { id: string };
+    const reqRow = ctx.db.prepare("SELECT workspace_id FROM requests WHERE id = ?").get(reqId) as {
+      workspace_id: string;
+    };
+    const item = ctx.store.listRequestItems(reqId)[0];
+
+    // 2. Expanded-year ISO string rejected on PATCH /api/requests/:id
+    const badPatch = await ctx.app.request(`/api/requests/${reqId}`, {
+      method: "PATCH",
+      headers: { cookie: ctx.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ expiresAt: "+010000-01-01T00:00:00.000Z" }),
+    });
+    assert.equal(badPatch.status, 400);
+
+    // 3. Past expires_at without running sweep yet: claimOverdueNotification refuses to claim
+    const pastExpiryIso = new Date(ctx.nowMs() + 3 * 60 * 60_000).toISOString();
+    const overdueClaim = ctx.store.claimOverdueNotification({
+      requestId: reqId,
+      workspaceId: reqRow.workspace_id,
+      expectedDueAt: dueIso,
+      nowIso: pastExpiryIso,
+    });
+    assert.equal(overdueClaim.claimed, false);
+
+    // 4. Past expires_at without running sweep yet: saveTextOrCheckboxSubmission rejects at write time
+    assert.throws(
+      () => {
+        ctx.store.saveTextOrCheckboxSubmission(item.id, reqId, "enc:dummy", pastExpiryIso);
+      },
+      (err: unknown) => err instanceof Error && err.message === "Checklist is closed."
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});
+

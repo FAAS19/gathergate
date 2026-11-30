@@ -1104,10 +1104,14 @@ export function createApp(deps: GatherGateAppDeps) {
       if (Number.isNaN(parsedExpires.getTime())) {
         return c.json({ error: "Invalid expiry date." }, 400);
       }
+      const isoExpires = parsedExpires.toISOString();
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(isoExpires)) {
+        return c.json({ error: "Expiry date must use a four-digit year." }, 400);
+      }
       if (parsedExpires.getTime() <= nowFn()) {
         return c.json({ error: "Expiry date must be in the future." }, 400);
       }
-      expiresAt = parsedExpires.toISOString();
+      expiresAt = isoExpires;
     }
     const clientSubject = body.clientSubject ? String(body.clientSubject).trim() : null;
     const welcomeNote = body.welcomeNote ? String(body.welcomeNote).trim() : null;
@@ -1438,11 +1442,6 @@ export function createApp(deps: GatherGateAppDeps) {
     const resolved = resolveScopedAuth(c, "requests:write");
     if (resolved.error) return resolved.error;
     const { auth } = resolved;
-    const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
-    if (!req) return c.json({ error: "Not found" }, 404);
-    if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
-      return c.json({ error: "Checklist is closed." }, 409);
-    }
 
     const rawBody = await c.req.json().catch(() => null);
     if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
@@ -1455,38 +1454,51 @@ export function createApp(deps: GatherGateAppDeps) {
       return c.json({ error: "Provide dueAt or expiresAt to update." }, 400);
     }
 
-    let nextDue: string | null = req.due_at;
+    let parsedDue: string | null | undefined;
     if (hasDue) {
       if (body.dueAt === null || body.dueAt === "") {
-        nextDue = null;
+        parsedDue = null;
       } else if (typeof body.dueAt === "string") {
         const parsed = new Date(body.dueAt);
         if (Number.isNaN(parsed.getTime())) {
           return c.json({ error: "Invalid due date." }, 400);
         }
-        nextDue = parsed.toISOString();
+        parsedDue = parsed.toISOString();
       } else {
         return c.json({ error: "Invalid due date." }, 400);
       }
     }
 
-    let nextExpires: string | null = req.expires_at;
+    let parsedExpires: string | null | undefined;
     if (hasExpires) {
       if (body.expiresAt === null || body.expiresAt === "") {
-        nextExpires = null;
+        parsedExpires = null;
       } else if (typeof body.expiresAt === "string") {
         const parsed = new Date(body.expiresAt.trim());
         if (Number.isNaN(parsed.getTime())) {
           return c.json({ error: "Invalid expiry date." }, 400);
         }
+        const isoExpires = parsed.toISOString();
+        if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(isoExpires)) {
+          return c.json({ error: "Expiry date must use a four-digit year." }, 400);
+        }
         if (parsed.getTime() <= nowFn()) {
           return c.json({ error: "Expiry date must be in the future." }, 400);
         }
-        nextExpires = parsed.toISOString();
+        parsedExpires = isoExpires;
       } else {
         return c.json({ error: "Invalid expiry date." }, 400);
       }
     }
+
+    const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
+    if (!req) return c.json({ error: "Not found" }, 404);
+    if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
+      return c.json({ error: "Checklist is closed." }, 409);
+    }
+
+    const nextDue = hasDue ? (parsedDue ?? null) : req.due_at;
+    const nextExpires = hasExpires ? (parsedExpires ?? null) : req.expires_at;
 
     if (hasDue) {
       store.updateRequestDueAt(auth.workspace.id, req.id, nextDue, auth.actorLabel, auth.actor);
@@ -1541,58 +1553,36 @@ export function createApp(deps: GatherGateAppDeps) {
     const auth = requireSessionOnly(c);
     if (auth.error) return auth.error;
 
-    const req = store.getRequestById(auth.workspace.id, c.req.param("id"));
-    if (!req) return c.json({ error: "Not found" }, 404);
-    if (req.status === "purged") {
-      return c.json({ error: "Request has already been shredded." }, 409);
-    }
-    if (req.legal_hold === 1) {
-      return c.json(
-        { error: "Legal hold is active on this request. Release the legal hold before shredding." },
-        409
-      );
-    }
-
     const nowMs = nowFn();
     const nowIso = new Date(nowMs).toISOString();
-    const uploads = store.listUploadsForRequest(req.id);
-    let filesDeleted = 0;
-    try {
-      for (const u of uploads) {
-        await storage.delete(u.storage_key);
-        store.markUploadPurged(u.id, nowIso);
-        filesDeleted += 1;
-      }
-    } catch {
-      return c.json({ error: "Could not delete encrypted files from storage." }, 502);
-    }
-
     const targetUrl = auth.workspace.webhook_url?.trim() || "";
-    const purgedWebhook = targetUrl
-      ? {
-          workspaceId: auth.workspace.id,
-          targetUrl,
-          payloadJson: buildWebhookEventPayload({
-            store,
-            workspace: auth.workspace,
-            request: req,
-            event: "request.purged",
-            filesDeleted,
-            masterKey: config.masterKey,
-            baseUrl: config.baseUrl,
-            nowIso,
-          }),
-          maxAttempts: MAX_WEBHOOK_ATTEMPTS,
-        }
-      : null;
 
+    // Atomically verify legal_hold=0, capture storage keys, crypto-shred DB key material/PII,
+    // transition status to purged, and enqueue request.purged before awaiting storage deletes.
+    // This eliminates races with in-flight client uploads and concurrent legal-hold toggles.
     const shredded = store.markRequestShredded({
       workspaceId: auth.workspace.id,
-      requestId: req.id,
+      requestId: c.req.param("id"),
       actorEmail: auth.user.email,
-      filesDeleted,
       nowIso,
-      purgedWebhook,
+      buildPurgedWebhook: (lockedReq, filesCount) =>
+        targetUrl
+          ? {
+              workspaceId: auth.workspace.id,
+              targetUrl,
+              payloadJson: buildWebhookEventPayload({
+                store,
+                workspace: auth.workspace,
+                request: lockedReq,
+                event: "request.purged",
+                filesDeleted: filesCount,
+                masterKey: config.masterKey,
+                baseUrl: config.baseUrl,
+                nowIso,
+              }),
+              maxAttempts: MAX_WEBHOOK_ATTEMPTS,
+            }
+          : null,
     });
     if (!shredded.shredded) {
       if (shredded.reason === "legal_hold") {
@@ -1605,6 +1595,19 @@ export function createApp(deps: GatherGateAppDeps) {
         return c.json({ error: "Request has already been shredded." }, 409);
       }
       return c.json({ error: "Not found" }, 404);
+    }
+
+    let filesDeleted = 0;
+    for (const storageKey of shredded.storageKeys) {
+      try {
+        await storage.delete(storageKey);
+        filesDeleted += 1;
+      } catch (err) {
+        console.error(
+          `[GatherGate] blob delete failed after cryptographic erasure (${storageKey}):`,
+          err
+        );
+      }
     }
 
     if (shredded.delivery) {
@@ -3041,7 +3044,8 @@ export function createApp(deps: GatherGateAppDeps) {
         store.saveTextOrCheckboxSubmission(
           item.id,
           request.id,
-          encryptField(config.masterKey, "confirmed", item.id)
+          encryptField(config.masterKey, "confirmed", item.id),
+          new Date(nowFn()).toISOString()
         );
       } catch (err) {
         if (err instanceof ClientWriteConflictError) {
@@ -3081,7 +3085,8 @@ export function createApp(deps: GatherGateAppDeps) {
         store.saveTextOrCheckboxSubmission(
           item.id,
           request.id,
-          encryptField(config.masterKey, check.normalised, item.id)
+          encryptField(config.masterKey, check.normalised, item.id),
+          new Date(nowFn()).toISOString()
         );
       } catch (err) {
         if (err instanceof ClientWriteConflictError) {
@@ -3243,7 +3248,7 @@ export function createApp(deps: GatherGateAppDeps) {
         });
       }
 
-      const uploadRows = store.addUploads(stagedUploads);
+      const uploadRows = store.addUploads(stagedUploads, new Date(nowFn()).toISOString());
       savedUploads = uploadRows.map((uploadRow) => ({
         id: uploadRow.id,
         original_name: uploadRow.original_name,
@@ -3327,7 +3332,8 @@ export function createApp(deps: GatherGateAppDeps) {
         item.id,
         request.id,
         note ? encryptField(config.masterKey, note, `${item.id}:note`) : null,
-        notApplicable
+        notApplicable,
+        new Date(nowFn()).toISOString()
       );
     } catch (err) {
       if (err instanceof ClientWriteConflictError) {
@@ -3372,7 +3378,7 @@ export function createApp(deps: GatherGateAppDeps) {
 
     let removed: { storageKey: string; itemId: string } | null;
     try {
-      removed = store.deleteUpload(request.id, upload.id);
+      removed = store.deleteUpload(request.id, upload.id, new Date(nowFn()).toISOString());
     } catch (err) {
       if (err instanceof ClientWriteConflictError) {
         return c.json({ error: err.message }, err.statusCode);

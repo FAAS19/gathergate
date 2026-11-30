@@ -270,6 +270,18 @@ export function RequestDetailPage({
   );
 
   useEffect(() => {
+    setShredOpen(false);
+    setLegalHoldOpen(false);
+    setLegalHoldReason("");
+    setExpiryPopoverOpen(false);
+    setDuePopoverOpen(false);
+    setAddItemOpen(false);
+    setReviseTarget(null);
+    setPreviewUploadId(null);
+    setRevealedValues({});
+  }, [id]);
+
+  useEffect(() => {
     loadDetail();
   }, [loadDetail]);
 
@@ -766,12 +778,35 @@ export function RequestDetailPage({
     if (!id || !data) return;
     setShredding(true);
     try {
-      await apiJson<{ ok: boolean; status: "purged"; filesDeleted: number; purged_at: string }>(
+      const res = await apiJson<{ ok: boolean; status: "purged"; filesDeleted: number; purged_at: string }>(
         `/api/requests/${id}/shred`,
         { method: "POST" }
       );
       setShredOpen(false);
       setRevealedValues({});
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              portalUrl: "",
+              request: {
+                ...prev.request,
+                status: res.status,
+                purge_at: res.purged_at,
+                next_reminder_at: null,
+              },
+              items: prev.items.map((item) => ({
+                ...item,
+                currentValue: null,
+                hasValue: false,
+                client_note: null,
+                review_note: null,
+                client_na: false,
+                uploads: [],
+              })),
+            }
+          : prev
+      );
       toast.success("Pack cryptographically shredded.");
       await loadDetail({ silent: true });
       void onSessionRefresh();

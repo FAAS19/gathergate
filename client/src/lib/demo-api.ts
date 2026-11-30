@@ -2279,7 +2279,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
         { by: state.user.email, ...(reason ? { reason } : {}) }
       );
     }
-    return { ok: true, legal_hold: req.legal_hold } as T;
+    return { ok: true, legal_hold: Boolean(req.legal_hold) } as T;
   }
 
   const shredMatch = pathname.match(/^\/api\/requests\/([^/]+)\/shred$/);
