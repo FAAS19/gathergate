@@ -25,12 +25,13 @@ import { SetupPage } from "@/pages/setup-page";
 import { TemplatesPage } from "@/pages/templates-page";
 
 const DEMO_STATIC_PATHS = new Set([
+  "/requests/req_demo_w9",
   "/requests/req_demo_tax",
   "/requests/req_demo_bas",
   "/requests/req_demo_health",
   "/requests/new",
 ]);
-const DEMO_STATIC_PORTALS = new Set(["/c/demo-tax", "/c/demo-bas", "/c/demo-health"]);
+const DEMO_STATIC_PORTALS = new Set(["/c/demo-w9", "/c/demo-tax", "/c/demo-bas", "/c/demo-health"]);
 
 function DemoBar({ onReset }: { onReset: () => void }) {
   const location = useLocation();

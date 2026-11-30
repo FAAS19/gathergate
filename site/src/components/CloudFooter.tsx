@@ -29,7 +29,9 @@ export function CloudFooter() {
               </h2>
               <p className="mt-2.5 text-base leading-relaxed text-[var(--ink-muted)]">
                 Managed regional hosting (AU, EU, or US) with automated backups,
-                custom sending domain, and zero server upkeep.
+                custom sending domain, and zero server upkeep. The self-hosted MIT
+                edition remains complete, free, and free of artificial feature
+                gating.
               </p>
             </div>
 

@@ -426,6 +426,7 @@ test("interactive VITE_DEMO=1 browser demo works end to end under /gathergate/de
 
   await expect(page).toHaveURL(/\/gathergate\/demo\/(#\/)?$/);
   await expect(page.getByText(/Interactive browser demo \(no server\)/i)).toBeVisible();
+  await expect(page.getByText("US Contractor W-9 & Onboarding Pack")).toBeVisible();
   await expect(page.getByText("FY26 Individual Tax Return Pack")).toBeVisible();
   await expect(page.getByText("Q3 BAS & Supplier Pack")).toBeVisible();
   await expect(page.getByText("Allied Health New Patient Intake")).toBeVisible();
