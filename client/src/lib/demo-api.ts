@@ -871,6 +871,8 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     purge_after_days: 30,
     purge_at: null,
     due_at: addDaysIso(nowIso, 4),
+    expires_at: null,
+    legal_hold: false,
     last_opened_at: new Date(nowMs - 45 * 60_000).toISOString(),
     last_manual_reminder_at: null,
     completed_at: null,

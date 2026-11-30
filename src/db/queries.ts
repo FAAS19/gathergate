@@ -1348,18 +1348,54 @@ export class Store {
     actorEmail: string,
     actor: "operator" | "api_key" = "operator"
   ): RequestRow | null {
+    return this.updateRequestDates({
+      workspaceId,
+      requestId,
+      expiresAt,
+      actorEmail,
+      actor,
+    });
+  }
+
+  updateRequestDates(params: {
+    workspaceId: string;
+    requestId: string;
+    dueAt?: string | null;
+    expiresAt?: string | null;
+    actorEmail: string;
+    actor?: "operator" | "api_key";
+  }): RequestRow | null {
+    const actor = params.actor ?? "operator";
     return this.inTransaction(() => {
-      const req = this.getRequestById(workspaceId, requestId);
+      const req = this.getRequestById(params.workspaceId, params.requestId);
       if (!req) return null;
-      this.db
-        .prepare("UPDATE requests SET expires_at = ? WHERE id = ? AND workspace_id = ?")
-        .run(expiresAt, requestId, workspaceId);
-      this.logAudit(workspaceId, requestId, actor, "request.expiry_updated", {
-        from: req.expires_at,
-        to: expiresAt,
-        by: actorEmail,
-      });
-      return this.getRequestById(workspaceId, requestId)!;
+
+      if (params.dueAt !== undefined) {
+        const deadlineChanged = params.dueAt !== req.due_at;
+        this.db
+          .prepare(
+            "UPDATE requests SET due_at = ?, overdue_notified_at = CASE WHEN ? THEN NULL ELSE overdue_notified_at END WHERE id = ? AND workspace_id = ?"
+          )
+          .run(params.dueAt, deadlineChanged ? 1 : 0, params.requestId, params.workspaceId);
+        this.logAudit(params.workspaceId, params.requestId, actor, "request.due_date_updated", {
+          from: req.due_at,
+          to: params.dueAt,
+          by: params.actorEmail,
+        });
+      }
+
+      if (params.expiresAt !== undefined) {
+        this.db
+          .prepare("UPDATE requests SET expires_at = ? WHERE id = ? AND workspace_id = ?")
+          .run(params.expiresAt, params.requestId, params.workspaceId);
+        this.logAudit(params.workspaceId, params.requestId, actor, "request.expiry_updated", {
+          from: req.expires_at,
+          to: params.expiresAt,
+          by: params.actorEmail,
+        });
+      }
+
+      return this.getRequestById(params.workspaceId, params.requestId)!;
     });
   }
 

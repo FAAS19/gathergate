@@ -1500,12 +1500,14 @@ export function createApp(deps: GatherGateAppDeps) {
     const nextDue = hasDue ? (parsedDue ?? null) : req.due_at;
     const nextExpires = hasExpires ? (parsedExpires ?? null) : req.expires_at;
 
-    if (hasDue) {
-      store.updateRequestDueAt(auth.workspace.id, req.id, nextDue, auth.actorLabel, auth.actor);
-    }
-    if (hasExpires) {
-      store.updateRequestExpiry(auth.workspace.id, req.id, nextExpires, auth.actorLabel, auth.actor);
-    }
+    store.updateRequestDates({
+      workspaceId: auth.workspace.id,
+      requestId: req.id,
+      dueAt: hasDue ? nextDue : undefined,
+      expiresAt: hasExpires ? nextExpires : undefined,
+      actorEmail: auth.actorLabel,
+      actor: auth.actor,
+    });
     return c.json({ ok: true, due_at: nextDue, expires_at: nextExpires });
   });
 
