@@ -84,6 +84,8 @@ export interface RequestRow {
   last_opened_at: string | null;
   last_manual_reminder_at: string | null;
   overdue_notified_at: string | null;
+  expires_at: string | null;
+  legal_hold: number;
   created_at: string;
 }
 
@@ -243,11 +245,21 @@ export class Store {
     }
   }
 
-  private assertClientWriteOpenAndUnlocked(requestId: string, itemId: string): RequestItemRow {
-    const req = this.db.prepare("SELECT status FROM requests WHERE id = ?").get(requestId) as
-      | { status: string }
-      | undefined;
-    if (!req || req.status === "purged" || req.status === "completed" || req.status === "expired") {
+  private assertClientWriteOpenAndUnlocked(
+    requestId: string,
+    itemId: string,
+    nowIso = new Date().toISOString()
+  ): RequestItemRow {
+    const req = this.db
+      .prepare("SELECT status, expires_at, is_demo FROM requests WHERE id = ?")
+      .get(requestId) as { status: string; expires_at: string | null; is_demo: number } | undefined;
+    if (
+      !req ||
+      req.status === "purged" ||
+      req.status === "completed" ||
+      req.status === "expired" ||
+      (req.is_demo === 0 && req.expires_at !== null && req.expires_at <= nowIso)
+    ) {
       throw new ClientWriteConflictError("Checklist is closed.", 403);
     }
     const item = this.getRequestItem(requestId, itemId);
@@ -560,6 +572,7 @@ export class Store {
     purgeAfterDays: number;
     masterKey: Buffer;
     dueAt?: string | null;
+    expiresAt?: string | null;
     clientSubject?: string | null;
     welcomeNote?: string | null;
     isDemo?: boolean;
@@ -584,9 +597,9 @@ export class Store {
              id, workspace_id, template_id, title, client_name, client_email,
              token_hash, token_encrypted, require_otp, status,
              reminder_interval_days, max_reminders, reminders_sent, reminders_paused,
-             next_reminder_at, purge_after_days, is_demo, due_at, client_subject,
+             next_reminder_at, purge_after_days, is_demo, due_at, expires_at, client_subject,
              welcome_note, last_opened_at, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -605,6 +618,7 @@ export class Store {
           params.purgeAfterDays,
           params.isDemo ? 1 : 0,
           params.dueAt || null,
+          params.expiresAt || null,
           params.clientSubject?.trim() || null,
           params.welcomeNote?.trim() || null,
           params.lastOpenedAt || null,
@@ -644,6 +658,7 @@ export class Store {
         itemCount: params.items.length,
         requireOtp: params.requireOtp,
         isDemo: Boolean(params.isDemo),
+        ...(params.expiresAt ? { expiresAt: params.expiresAt } : {}),
         ...(params.actorBy ? { by: params.actorBy } : {}),
       });
 
@@ -799,10 +814,15 @@ export class Store {
     return maxSeq + 1;
   }
 
-  saveTextOrCheckboxSubmission(itemId: string, requestId: string, encryptedValue: string): void {
+  saveTextOrCheckboxSubmission(
+    itemId: string,
+    requestId: string,
+    encryptedValue: string,
+    nowIso = new Date().toISOString()
+  ): void {
     this.inTransaction(() => {
-      this.assertClientWriteOpenAndUnlocked(requestId, itemId);
-      const now = new Date().toISOString();
+      this.assertClientWriteOpenAndUnlocked(requestId, itemId, nowIso);
+      const now = nowIso;
       this.db
         .prepare(
           `UPDATE request_items
@@ -815,10 +835,16 @@ export class Store {
   }
 
   /** Client note on an item; notApplicable submits the item for review with the note as reason. */
-  setClientNote(itemId: string, requestId: string, noteEncrypted: string | null, notApplicable: boolean): void {
+  setClientNote(
+    itemId: string,
+    requestId: string,
+    noteEncrypted: string | null,
+    notApplicable: boolean,
+    nowIso = new Date().toISOString()
+  ): void {
     this.inTransaction(() => {
-      const before = this.assertClientWriteOpenAndUnlocked(requestId, itemId);
-      const now = new Date().toISOString();
+      const before = this.assertClientWriteOpenAndUnlocked(requestId, itemId, nowIso);
+      const now = nowIso;
       if (notApplicable) {
         this.db
           .prepare(
@@ -861,17 +887,21 @@ export class Store {
   }
 
   /** Deletes the upload row; caller deletes the blob. Item falls back to pending when its last file goes. */
-  deleteUpload(requestId: string, uploadId: string): { storageKey: string; itemId: string } | null {
+  deleteUpload(
+    requestId: string,
+    uploadId: string,
+    nowIso = new Date().toISOString()
+  ): { storageKey: string; itemId: string } | null {
     return this.inTransaction(() => {
       const upload = this.getUploadForRequest(requestId, uploadId);
       if (!upload) return null;
-      this.assertClientWriteOpenAndUnlocked(requestId, upload.request_item_id);
+      this.assertClientWriteOpenAndUnlocked(requestId, upload.request_item_id, nowIso);
       this.db.prepare("DELETE FROM uploads WHERE id = ?").run(uploadId);
       const item = this.getRequestItem(requestId, upload.request_item_id);
       if (item && item.status === "submitted" && item.client_na === 0 && this.countUploadsForItem(item.id) === 0) {
         this.db
           .prepare("UPDATE request_items SET status = 'pending', updated_at = ? WHERE id = ?")
-          .run(new Date().toISOString(), item.id);
+          .run(nowIso, item.id);
       }
       this.recomputeRequestStatus(requestId);
       return { storageKey: upload.storage_key, itemId: upload.request_item_id };
@@ -911,13 +941,14 @@ export class Store {
       tagHex: string;
       saltHex: string;
       sha256Hex: string;
-    }>
+    }>,
+    nowIso = new Date().toISOString()
   ): UploadRow[] {
     if (entries.length === 0) return [];
     return this.inTransaction(() => {
       const { requestId, itemId } = entries[0];
-      this.assertClientWriteOpenAndUnlocked(requestId, itemId);
-      const now = new Date().toISOString();
+      this.assertClientWriteOpenAndUnlocked(requestId, itemId, nowIso);
+      const now = nowIso;
       const insertStmt = this.db.prepare(
         `INSERT INTO uploads (
            id, request_item_id, original_name, canonical_name, detected_mime,
@@ -1147,9 +1178,10 @@ export class Store {
            AND reminders_paused = 0
            AND reminders_sent < max_reminders
            AND next_reminder_at IS NOT NULL
-           AND next_reminder_at <= ?`
+           AND next_reminder_at <= ?
+           AND (expires_at IS NULL OR expires_at > ?)`
       )
-      .all(nowIso) as unknown as RequestRow[];
+      .all(nowIso, nowIso) as unknown as RequestRow[];
   }
 
   deferReminderAfterError(requestId: string, nextReminderIso: string): void {
@@ -1309,11 +1341,187 @@ export class Store {
     return updatedIds;
   }
 
+  updateRequestExpiry(
+    workspaceId: string,
+    requestId: string,
+    expiresAt: string | null,
+    actorEmail: string,
+    actor: "operator" | "api_key" = "operator"
+  ): RequestRow | null {
+    return this.updateRequestDates({
+      workspaceId,
+      requestId,
+      expiresAt,
+      actorEmail,
+      actor,
+    });
+  }
+
+  updateRequestDates(params: {
+    workspaceId: string;
+    requestId: string;
+    dueAt?: string | null;
+    expiresAt?: string | null;
+    actorEmail: string;
+    actor?: "operator" | "api_key";
+  }): RequestRow | null {
+    const actor = params.actor ?? "operator";
+    return this.inTransaction(() => {
+      const req = this.getRequestById(params.workspaceId, params.requestId);
+      if (!req) return null;
+
+      if (params.dueAt !== undefined) {
+        const deadlineChanged = params.dueAt !== req.due_at;
+        this.db
+          .prepare(
+            "UPDATE requests SET due_at = ?, overdue_notified_at = CASE WHEN ? THEN NULL ELSE overdue_notified_at END WHERE id = ? AND workspace_id = ?"
+          )
+          .run(params.dueAt, deadlineChanged ? 1 : 0, params.requestId, params.workspaceId);
+        this.logAudit(params.workspaceId, params.requestId, actor, "request.due_date_updated", {
+          from: req.due_at,
+          to: params.dueAt,
+          by: params.actorEmail,
+        });
+      }
+
+      if (params.expiresAt !== undefined) {
+        this.db
+          .prepare("UPDATE requests SET expires_at = ? WHERE id = ? AND workspace_id = ?")
+          .run(params.expiresAt, params.requestId, params.workspaceId);
+        this.logAudit(params.workspaceId, params.requestId, actor, "request.expiry_updated", {
+          from: req.expires_at,
+          to: params.expiresAt,
+          by: params.actorEmail,
+        });
+      }
+
+      return this.getRequestById(params.workspaceId, params.requestId)!;
+    });
+  }
+
+  listExpiredDueRequests(nowIso = new Date().toISOString()): RequestRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM requests
+         WHERE is_demo = 0
+           AND status IN ('open', 'in_review')
+           AND expires_at IS NOT NULL
+           AND expires_at <= ?`
+      )
+      .all(nowIso) as unknown as RequestRow[];
+  }
+
+  expireRequestIfDue(
+    requestId: string,
+    nowIso = new Date().toISOString()
+  ): { expired: boolean; request?: RequestRow } {
+    return this.inTransaction(() => {
+      const req = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as
+        | RequestRow
+        | undefined;
+      if (
+        !req ||
+        req.is_demo === 1 ||
+        (req.status !== "open" && req.status !== "in_review") ||
+        !req.expires_at ||
+        req.expires_at > nowIso
+      ) {
+        return { expired: false, request: req };
+      }
+      const purgeAt = addDaysIso(nowIso, req.purge_after_days);
+      const info = this.db
+        .prepare(
+          `UPDATE requests
+           SET status = 'expired', next_reminder_at = NULL, purge_at = ?
+           WHERE id = ? AND status IN ('open', 'in_review') AND expires_at IS NOT NULL AND expires_at <= ?`
+        )
+        .run(purgeAt, requestId, nowIso);
+      if (Number(info.changes ?? 0) === 0) {
+        return {
+          expired: false,
+          request: this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as RequestRow,
+        };
+      }
+      this.logAudit(req.workspace_id, req.id, "system", "request.expired", {
+        expiresAt: req.expires_at,
+        purgeAt,
+      });
+      return {
+        expired: true,
+        request: this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as RequestRow,
+      };
+    });
+  }
+
+  expireDueRequestsForWorkspace(workspaceId: string, nowIso = new Date().toISOString()): number {
+    const due = this.db
+      .prepare(
+        `SELECT id FROM requests
+         WHERE workspace_id = ?
+           AND is_demo = 0
+           AND status IN ('open', 'in_review')
+           AND expires_at IS NOT NULL
+           AND expires_at <= ?`
+      )
+      .all(workspaceId, nowIso) as Array<{ id: string }>;
+    let expiredCount = 0;
+    for (const row of due) {
+      if (this.expireRequestIfDue(row.id, nowIso).expired) {
+        expiredCount += 1;
+      }
+    }
+    return expiredCount;
+  }
+
+  setRequestLegalHold(params: {
+    workspaceId: string;
+    requestId: string;
+    legalHold: boolean;
+    reason?: string;
+    actorEmail: string;
+  }): { updated: boolean; changed: boolean; request?: RequestRow; error?: string } {
+    return this.inTransaction(() => {
+      const req = this.getRequestById(params.workspaceId, params.requestId);
+      if (!req) return { updated: false, changed: false };
+      if (req.status === "purged") {
+        return {
+          updated: false,
+          changed: false,
+          error: "Cannot place a legal hold on an already purged request.",
+        };
+      }
+      const nextVal = params.legalHold ? 1 : 0;
+      if (req.legal_hold === nextVal) {
+        return { updated: true, changed: false, request: req };
+      }
+      this.db
+        .prepare("UPDATE requests SET legal_hold = ? WHERE id = ? AND workspace_id = ? AND status != 'purged'")
+        .run(nextVal, params.requestId, params.workspaceId);
+      const reason = params.reason?.trim() || undefined;
+      this.logAudit(
+        params.workspaceId,
+        params.requestId,
+        "operator",
+        params.legalHold ? "request.legal_hold_enabled" : "request.legal_hold_released",
+        {
+          by: params.actorEmail,
+          ...(reason ? { reason } : {}),
+        }
+      );
+      return {
+        updated: true,
+        changed: true,
+        request: this.getRequestById(params.workspaceId, params.requestId)!,
+      };
+    });
+  }
+
   listPurgeDueRequests(nowIso = new Date().toISOString()): RequestRow[] {
     return this.db
       .prepare(
         `SELECT * FROM requests
          WHERE is_demo = 0
+           AND legal_hold = 0
            AND status IN ('completed', 'expired')
            AND purge_at IS NOT NULL
            AND purge_at <= ?`
@@ -1322,61 +1530,153 @@ export class Store {
   }
 
   markUploadPurged(uploadId: string, nowIso = new Date().toISOString()): void {
+    // Destroy per-upload key derivation material (enc_salt, enc_iv, enc_tag) alongside
+    // metadata so retained ciphertext versions on versioned object stores stay unrecoverable.
     this.db
       .prepare(
         `UPDATE uploads
-         SET purged_at = ?, original_name = '[purged]', canonical_name = '[purged]', sha256 = ''
+         SET purged_at = ?, original_name = '[purged]', canonical_name = '[purged]',
+             sha256 = '', storage_key = '', enc_iv = '', enc_tag = '', enc_salt = ''
          WHERE id = ? AND purged_at IS NULL`
       )
       .run(nowIso, uploadId);
   }
 
+  private shredRequestRecordsInTx(requestId: string, nowIso: string): void {
+    // Cryptographically erase per-upload key material (enc_salt, enc_iv, enc_tag) and keys
+    // so any retained object versions (for example on versioned S3 buckets) are permanently unreadable.
+    this.db
+      .prepare(
+        `UPDATE uploads
+         SET purged_at = COALESCE(purged_at, ?), original_name = '[purged]', canonical_name = '[purged]',
+             sha256 = '', storage_key = '', enc_iv = '', enc_tag = '', enc_salt = ''
+         WHERE request_item_id IN (SELECT id FROM request_items WHERE request_id = ?)`
+      )
+      .run(nowIso, requestId);
+    this.db
+      .prepare(
+        `UPDATE request_items
+         SET value_encrypted = NULL, client_note_encrypted = NULL, review_note = NULL, client_na = 0
+         WHERE request_id = ?`
+      )
+      .run(requestId);
+    this.db.prepare("DELETE FROM outbox_emails WHERE request_id = ?").run(requestId);
+    this.db.prepare("DELETE FROM otp_codes WHERE request_id = ?").run(requestId);
+    this.db.prepare("DELETE FROM client_sessions WHERE request_id = ?").run(requestId);
+    // Shred pre-purge webhook payload copies so client name/email/notes cannot linger or retry after purge.
+    this.db.prepare("DELETE FROM webhook_deliveries WHERE request_id = ?").run(requestId);
+  }
+
   markRequestPurged(
     requestId: string,
     nowIso = new Date().toISOString(),
-    purgedWebhook?: {
-      workspaceId: string;
-      targetUrl: string;
-      payloadJson: string;
-      maxAttempts: number;
-    } | null
-  ): { finalized: boolean; delivery?: WebhookDeliveryRow } {
+    purgedWebhook?:
+      | {
+          workspaceId: string;
+          targetUrl: string;
+          payloadJson: string;
+          maxAttempts: number;
+        }
+      | ((
+          req: RequestRow,
+          filesDeleted: number
+        ) => {
+          workspaceId: string;
+          targetUrl: string;
+          payloadJson: string;
+          maxAttempts: number;
+        } | null)
+      | null
+  ): { finalized: boolean; storageKeys: string[]; delivery?: WebhookDeliveryRow } {
     return this.inTransaction(() => {
       const req = this.db.prepare("SELECT * FROM requests WHERE id = ?").get(requestId) as unknown as
         | RequestRow
         | undefined;
       if (
         !req ||
+        req.is_demo === 1 ||
+        req.legal_hold === 1 ||
         req.status === "purged" ||
         (req.status !== "completed" && req.status !== "expired") ||
         !req.purge_at ||
         req.purge_at > nowIso
       ) {
-        return { finalized: false };
+        return { finalized: false, storageKeys: [] };
       }
-      this.db
-        .prepare(
-          `UPDATE uploads
-           SET purged_at = ?, original_name = '[purged]', canonical_name = '[purged]', sha256 = ''
-           WHERE request_item_id IN (SELECT id FROM request_items WHERE request_id = ?)`
-        )
-        .run(nowIso, requestId);
-      this.db
-        .prepare(
-          `UPDATE request_items
-           SET value_encrypted = NULL, client_note_encrypted = NULL, review_note = NULL, client_na = 0
-           WHERE request_id = ?`
-        )
-        .run(requestId);
-      this.db.prepare("DELETE FROM outbox_emails WHERE request_id = ?").run(requestId);
-      this.db.prepare("DELETE FROM otp_codes WHERE request_id = ?").run(requestId);
-      this.db.prepare("DELETE FROM client_sessions WHERE request_id = ?").run(requestId);
-      // Shred pre-purge webhook payload copies so client name/email/notes cannot linger or retry after purge.
-      this.db.prepare("DELETE FROM webhook_deliveries WHERE request_id = ?").run(requestId);
+      const storageKeys = this.listUploadsForRequest(req.id)
+        .map((u) => u.storage_key)
+        .filter((key) => key.length > 0);
+      const resolvedWebhook =
+        typeof purgedWebhook === "function" ? purgedWebhook(req, storageKeys.length) : purgedWebhook;
+
+      this.shredRequestRecordsInTx(requestId, nowIso);
       this.db
         .prepare("UPDATE requests SET status = 'purged', next_reminder_at = NULL, token_encrypted = '' WHERE id = ?")
         .run(requestId);
       this.logAudit(req.workspace_id, req.id, "system", "request.purged", { purgedAt: nowIso });
+      let delivery: WebhookDeliveryRow | undefined;
+      if (resolvedWebhook) {
+        delivery = this.createWebhookDelivery({
+          workspaceId: resolvedWebhook.workspaceId,
+          requestId: req.id,
+          event: "request.purged",
+          targetUrl: resolvedWebhook.targetUrl,
+          payloadJson: resolvedWebhook.payloadJson,
+          maxAttempts: resolvedWebhook.maxAttempts,
+          nowIso,
+        });
+      }
+      return { finalized: true, storageKeys, delivery };
+    });
+  }
+
+  markRequestShredded(params: {
+    workspaceId: string;
+    requestId: string;
+    actorEmail: string;
+    nowIso?: string;
+    buildPurgedWebhook?: (
+      req: RequestRow,
+      filesDeleted: number
+    ) => {
+      workspaceId: string;
+      targetUrl: string;
+      payloadJson: string;
+      maxAttempts: number;
+    } | null;
+  }): {
+    shredded: boolean;
+    reason?: "not_found" | "already_purged" | "legal_hold";
+    storageKeys: string[];
+    delivery?: WebhookDeliveryRow;
+  } {
+    const nowIso = params.nowIso ?? new Date().toISOString();
+    return this.inTransaction(() => {
+      const req = this.getRequestById(params.workspaceId, params.requestId);
+      if (!req) return { shredded: false, reason: "not_found", storageKeys: [] };
+      if (req.status === "purged") return { shredded: false, reason: "already_purged", storageKeys: [] };
+      if (req.legal_hold === 1) return { shredded: false, reason: "legal_hold", storageKeys: [] };
+
+      const storageKeys = this.listUploadsForRequest(req.id)
+        .map((u) => u.storage_key)
+        .filter((key) => key.length > 0);
+      const purgedWebhook = params.buildPurgedWebhook?.(req, storageKeys.length) ?? null;
+
+      this.shredRequestRecordsInTx(req.id, nowIso);
+      this.db
+        .prepare(
+          `UPDATE requests
+           SET status = 'purged', purge_at = ?, next_reminder_at = NULL, token_encrypted = ''
+           WHERE id = ? AND workspace_id = ?`
+        )
+        .run(nowIso, req.id, params.workspaceId);
+      this.logAudit(req.workspace_id, req.id, "operator", "request.shredded", {
+        by: params.actorEmail,
+        priorStatus: req.status,
+        filesDeleted: storageKeys.length,
+        shreddedAt: nowIso,
+      });
+
       let delivery: WebhookDeliveryRow | undefined;
       if (purgedWebhook) {
         delivery = this.createWebhookDelivery({
@@ -1389,7 +1689,7 @@ export class Store {
           nowIso,
         });
       }
-      return { finalized: true, delivery };
+      return { shredded: true, storageKeys, delivery };
     });
   }
 
@@ -1885,9 +2185,10 @@ export class Store {
            AND is_demo = 0
            AND due_at IS NOT NULL
            AND due_at <= ?
-           AND overdue_notified_at IS NULL`
+           AND overdue_notified_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)`
       )
-      .all(nowIso) as unknown as RequestRow[];
+      .all(nowIso, nowIso) as unknown as RequestRow[];
   }
 
   /**
@@ -1915,13 +2216,15 @@ export class Store {
              AND status IN ('open', 'in_review')
              AND due_at = ?
              AND due_at <= ?
-             AND overdue_notified_at IS NULL`
+             AND overdue_notified_at IS NULL
+             AND (expires_at IS NULL OR expires_at > ?)`
         )
         .run(
           params.nowIso,
           params.requestId,
           params.workspaceId,
           params.expectedDueAt,
+          params.nowIso,
           params.nowIso
         );
       if (Number(info.changes ?? 0) === 0) {

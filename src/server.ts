@@ -5,7 +5,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./db/client.js";
 import { runReminderSweep } from "./jobs/chaser.js";
-import { runPurgeSweep } from "./jobs/purge.js";
+import { runExpirySweep, runPurgeSweep } from "./jobs/purge.js";
 import { runOverdueSweep, runWebhookRetrySweep } from "./jobs/webhook.js";
 
 export interface StartServerOverrides {
@@ -91,10 +91,16 @@ export function startServer(overrides?: StartServerOverrides): void {
     const runJobs = () => {
       if (cronPromise) return;
       cronPromise = (async () => {
+        let expired = { requestsExpired: 0 };
         let sent = 0;
         let overdue = 0;
         let purged = { requestsPurged: 0, filesDeleted: 0 };
         let webhooks = { processed: 0, delivered: 0, retrying: 0, deadLetter: 0 };
+        try {
+          expired = runExpirySweep({ store });
+        } catch (err) {
+          console.error("[GatherGate Cron] expiry sweep failed:", err);
+        }
         try {
           sent = await runReminderSweep({
             store,
@@ -138,9 +144,15 @@ export function startServer(overrides?: StartServerOverrides): void {
         } catch (err) {
           console.error("[GatherGate Cron] webhook retry sweep failed:", err);
         }
-        if (sent > 0 || overdue > 0 || purged.requestsPurged > 0 || webhooks.processed > 0) {
+        if (
+          expired.requestsExpired > 0 ||
+          sent > 0 ||
+          overdue > 0 ||
+          purged.requestsPurged > 0 ||
+          webhooks.processed > 0
+        ) {
           console.log(
-            `[GatherGate Cron] reminders_sent=${sent} overdue=${overdue} requests_purged=${purged.requestsPurged} files_deleted=${purged.filesDeleted} webhook_retries=${webhooks.processed}`
+            `[GatherGate Cron] requests_expired=${expired.requestsExpired} reminders_sent=${sent} overdue=${overdue} requests_purged=${purged.requestsPurged} files_deleted=${purged.filesDeleted} webhook_retries=${webhooks.processed}`
           );
         }
       })().finally(() => {

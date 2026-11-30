@@ -65,7 +65,7 @@ function demoPortalPath(url: string): string {
   return pathIdx >= 0 ? url.slice(pathIdx) : "/";
 }
 
-type FilterTab = "all" | "active" | "awaiting_review" | "needs_revision" | "completed" | "purged";
+type FilterTab = "all" | "active" | "awaiting_review" | "needs_revision" | "completed" | "expired" | "purged";
 
 function isActiveRequest(r: RequestSummaryDto): boolean {
   return r.status === "open" || r.status === "in_review";
@@ -195,6 +195,7 @@ export function DashboardPage({
       if (tab === "awaiting_review" && !(r.submitted_items > 0 && r.status !== "purged")) return false;
       if (tab === "needs_revision" && !(r.rejected_items > 0 && r.status !== "purged")) return false;
       if (tab === "completed" && r.status !== "completed") return false;
+      if (tab === "expired" && r.status !== "expired") return false;
       if (tab === "purged" && r.status !== "purged") return false;
 
       if (!q) return true;
@@ -214,6 +215,7 @@ export function DashboardPage({
       awaiting_review: list.filter((r) => r.submitted_items > 0 && r.status !== "purged").length,
       needs_revision: list.filter((r) => r.rejected_items > 0 && r.status !== "purged").length,
       completed: list.filter((r) => r.status === "completed").length,
+      expired: list.filter((r) => r.status === "expired").length,
       purged: list.filter((r) => r.status === "purged").length,
     };
   }, [data]);
@@ -371,7 +373,19 @@ export function DashboardPage({
       {
         accessorKey: "status",
         header: "Status",
-        cell: ({ row }) => <StatusBadge status={row.original.status} />,
+        cell: ({ row }) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge status={row.original.status} />
+            {row.original.legal_hold && (
+              <Badge
+                variant="outline"
+                className="border-amber-300 bg-amber-50 px-1.5 py-0 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+              >
+                Legal hold
+              </Badge>
+            )}
+          </div>
+        ),
       },
       {
         id: "chaser",
@@ -395,6 +409,7 @@ export function DashboardPage({
           const r = row.original;
           const actionLabel = r.submitted_items > 0 ? "Review" : "Open";
           const active = isActiveRequest(r);
+          const hasLiveLink = Boolean(r.portal_url) && r.status !== "expired" && r.status !== "purged";
           return (
             <div className="flex items-center justify-end gap-1">
               <Button
@@ -409,7 +424,7 @@ export function DashboardPage({
               >
                 {actionLabel}
               </Button>
-              {r.portal_url ? (
+              {hasLiveLink ? (
                 <Button
                   size="icon"
                   variant="ghost"
@@ -433,7 +448,7 @@ export function DashboardPage({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
-                  {r.portal_url && (
+                  {hasLiveLink && (
                     <>
                       <DropdownMenuItem asChild>
                         {IS_DEMO ? (
@@ -695,6 +710,18 @@ export function DashboardPage({
                 className="pl-8"
               />
             </div>
+            {(tabCounts.expired > 0 || tab === "expired") && (
+              <Button
+                type="button"
+                size="sm"
+                variant={tab === "expired" ? "secondary" : "outline"}
+                aria-pressed={tab === "expired"}
+                onClick={() => setTab(tab === "expired" ? "all" : "expired")}
+                className="h-9 gap-1.5 text-xs tabular-nums"
+              >
+                Expired ({tabCounts.expired})
+              </Button>
+            )}
             {(tabCounts.purged > 0 || tab === "purged") && (
               <Button
                 type="button"

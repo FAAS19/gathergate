@@ -84,6 +84,8 @@ interface DemoRequestRecord {
   purge_after_days: number;
   purge_at: string | null;
   due_at: string | null;
+  expires_at: string | null;
+  legal_hold: boolean;
   last_opened_at: string | null;
   last_manual_reminder_at: string | null;
   completed_at: string | null;
@@ -869,6 +871,8 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     purge_after_days: 30,
     purge_at: null,
     due_at: addDaysIso(nowIso, 4),
+    expires_at: null,
+    legal_hold: false,
     last_opened_at: new Date(nowMs - 45 * 60_000).toISOString(),
     last_manual_reminder_at: null,
     completed_at: null,
@@ -991,6 +995,8 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     purge_after_days: 14,
     purge_at: null,
     due_at: addDaysIso(nowIso, 5),
+    expires_at: null,
+    legal_hold: false,
     last_opened_at: new Date(nowMs - 2 * 3600_000).toISOString(),
     last_manual_reminder_at: null,
     completed_at: null,
@@ -1081,6 +1087,8 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     purge_after_days: 30,
     purge_at: null,
     due_at: addDaysIso(nowIso, 2),
+    expires_at: null,
+    legal_hold: false,
     last_opened_at: new Date(nowMs - 26 * 3600_000).toISOString(),
     last_manual_reminder_at: null,
     completed_at: null,
@@ -1170,6 +1178,8 @@ function makeSeedRequestsAndOutbox(nowMs: number, templates: TemplateDto[], blob
     purge_after_days: 14,
     purge_at: addDaysIso(r3Completed, 14),
     due_at: null,
+    expires_at: null,
+    legal_hold: false,
     last_opened_at: new Date(nowMs - 48 * 3600_000).toISOString(),
     last_manual_reminder_at: null,
     completed_at: r3Completed,
@@ -1671,6 +1681,25 @@ function formatItemForClient(item: DemoItemRecord): RequestItemDto {
   };
 }
 
+function maybeExpireDemoRequest(r: DemoRequestRecord): DemoRequestRecord {
+  const nowIso = new Date().toISOString();
+  if (
+    !r.is_demo &&
+    (r.status === "open" || r.status === "in_review") &&
+    r.expires_at &&
+    r.expires_at <= nowIso
+  ) {
+    r.status = "expired";
+    r.next_reminder_at = null;
+    r.purge_at = addDaysIso(nowIso, r.purge_after_days);
+    logAudit(r, "system", "request.expired", {
+      expiresAt: r.expires_at,
+      purgeAt: r.purge_at,
+    });
+  }
+  return r;
+}
+
 function summarizeRequest(r: DemoRequestRecord): RequestSummaryDto {
   return {
     id: r.id,
@@ -1685,6 +1714,8 @@ function summarizeRequest(r: DemoRequestRecord): RequestSummaryDto {
     next_reminder_at: r.next_reminder_at,
     purge_at: r.purge_at,
     due_at: r.due_at,
+    expires_at: r.expires_at ?? null,
+    legal_hold: Boolean(r.legal_hold),
     last_opened_at: r.last_opened_at,
     is_demo: r.is_demo,
     created_at: r.created_at,
@@ -1692,7 +1723,7 @@ function summarizeRequest(r: DemoRequestRecord): RequestSummaryDto {
     approved_items: r.items.filter((i) => i.status === "approved").length,
     submitted_items: r.items.filter((i) => i.status === "submitted").length,
     rejected_items: r.items.filter((i) => i.status === "rejected").length,
-    portal_url: outboxPortalUrl(r.magicToken),
+    portal_url: r.status === "purged" ? "" : outboxPortalUrl(r.magicToken),
   };
 }
 
@@ -1750,7 +1781,8 @@ function isClientVerified(req: DemoRequestRecord): boolean {
 }
 
 function findRequestByToken(token: string): DemoRequestRecord | undefined {
-  return state.requests.find((r) => r.magicToken === token);
+  const req = state.requests.find((r) => r.magicToken === token);
+  return req ? maybeExpireDemoRequest(req) : undefined;
 }
 
 function findUpload(uploadId: string): { request: DemoRequestRecord; item: DemoItemRecord; upload: UploadDto } | null {
@@ -2145,12 +2177,13 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
 
   if (method === "GET" && pathname === "/api/requests") {
     const enriched = [...state.requests]
+      .map(maybeExpireDemoRequest)
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map(summarizeRequest);
     const demoCandidate =
       enriched.find(
-        (r) => r.is_demo && !r.require_otp && r.status !== "completed" && r.status !== "purged"
-      ) ?? enriched.find((r) => r.is_demo && r.status !== "purged");
+        (r) => r.is_demo && !r.require_otp && r.status !== "completed" && r.status !== "purged" && r.status !== "expired"
+      ) ?? enriched.find((r) => r.is_demo && r.status !== "purged" && r.status !== "expired");
 
     return {
       requests: enriched,
@@ -2183,6 +2216,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       maxReminders?: number;
       purgeAfterDays?: number;
       dueAt?: string | null;
+      expiresAt?: string | null;
     }>(init);
 
     const template = body.templateId ? state.templates.find((t) => t.id === body.templateId) : undefined;
@@ -2191,6 +2225,14 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     const clientEmail = String(body.clientEmail || "").trim().toLowerCase();
     if ((!template && !body.items) || !title || !clientName || !clientEmail.includes("@")) {
       throw new ApiError("Select a template and fill in title, client name, and valid client email.", 400);
+    }
+
+    let expiresAt: string | null = null;
+    if (body.expiresAt !== undefined && body.expiresAt !== null && String(body.expiresAt).trim() !== "") {
+      const parsed = new Date(String(body.expiresAt));
+      if (Number.isNaN(parsed.getTime())) throw new ApiError("Invalid expiry date.", 400);
+      if (parsed.getTime() <= Date.now()) throw new ApiError("Expiry date must be in the future.", 400);
+      expiresAt = parsed.toISOString();
     }
 
     const specs = body.items ? normalizeTemplateItems(body.items) : template!.items;
@@ -2225,6 +2267,8 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       purge_after_days: purgeAfterDays,
       purge_at: null,
       due_at: body.dueAt ? String(body.dueAt) : null,
+      expires_at: expiresAt,
+      legal_hold: false,
       last_opened_at: null,
       last_manual_reminder_at: null,
       completed_at: null,
@@ -2260,6 +2304,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       itemCount: specs.length,
       requireOtp: reqRecord.require_otp,
       isDemo: false,
+      ...(expiresAt ? { expiresAt } : {}),
     });
 
     const outboxUrl = outboxPortalUrl(magicToken);
@@ -2321,42 +2366,141 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
 
   const reqDetailMatch = pathname.match(/^\/api\/requests\/([^/]+)$/);
   if (method === "GET" && reqDetailMatch) {
-    const req = state.requests.find((r) => r.id === decodeURIComponent(reqDetailMatch[1]));
-    if (!req) throw new ApiError("Not found", 404);
+    const found = state.requests.find((r) => r.id === decodeURIComponent(reqDetailMatch[1]));
+    if (!found) throw new ApiError("Not found", 404);
+    const req = maybeExpireDemoRequest(found);
     const { items, auditEvents, magicToken, ...rest } = req;
     return {
-      request: rest,
-      portalUrl: outboxPortalUrl(magicToken),
+      request: {
+        ...rest,
+        expires_at: rest.expires_at ?? null,
+        legal_hold: Boolean(rest.legal_hold),
+      },
+      portalUrl: req.status === "purged" ? "" : outboxPortalUrl(magicToken),
       items: items.map(formatItemForOperator),
       auditEvents: [...auditEvents],
     } satisfies RequestDetailResponse as T;
   }
 
   if (method === "PATCH" && reqDetailMatch) {
-    const req = state.requests.find((r) => r.id === decodeURIComponent(reqDetailMatch[1]));
-    if (!req) throw new ApiError("Not found", 404);
+    const found = state.requests.find((r) => r.id === decodeURIComponent(reqDetailMatch[1]));
+    if (!found) throw new ApiError("Not found", 404);
+    const req = maybeExpireDemoRequest(found);
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       throw new ApiError("Checklist is closed.", 409);
     }
-    const body = parseJsonBody<{ dueAt?: unknown }>(init);
-    let nextDue: string | null;
-    if (body.dueAt === null || body.dueAt === "") {
-      nextDue = null;
-    } else if (typeof body.dueAt === "string") {
-      const parsed = new Date(body.dueAt);
-      if (Number.isNaN(parsed.getTime())) throw new ApiError("Invalid due date.", 400);
-      nextDue = parsed.toISOString();
-    } else {
-      throw new ApiError("Invalid due date.", 400);
+    const body = parseJsonBody<{ dueAt?: unknown; expiresAt?: unknown }>(init);
+    const hasDue = Object.prototype.hasOwnProperty.call(body, "dueAt");
+    const hasExpires = Object.prototype.hasOwnProperty.call(body, "expiresAt");
+    if (!hasDue && !hasExpires) {
+      throw new ApiError("Provide dueAt or expiresAt to update.", 400);
     }
-    const prev = req.due_at;
-    req.due_at = nextDue;
-    logAudit(req, "operator", "request.due_date_updated", {
-      from: prev,
-      to: nextDue,
+    let nextDue = req.due_at;
+    if (hasDue) {
+      if (body.dueAt === null || body.dueAt === "") {
+        nextDue = null;
+      } else if (typeof body.dueAt === "string") {
+        const parsed = new Date(body.dueAt);
+        if (Number.isNaN(parsed.getTime())) throw new ApiError("Invalid due date.", 400);
+        nextDue = parsed.toISOString();
+      } else {
+        throw new ApiError("Invalid due date.", 400);
+      }
+    }
+    let nextExpires = req.expires_at ?? null;
+    if (hasExpires) {
+      if (body.expiresAt === null || body.expiresAt === "") {
+        nextExpires = null;
+      } else if (typeof body.expiresAt === "string") {
+        const parsed = new Date(body.expiresAt);
+        if (Number.isNaN(parsed.getTime())) throw new ApiError("Invalid expiry date.", 400);
+        if (parsed.getTime() <= Date.now()) throw new ApiError("Expiry date must be in the future.", 400);
+        nextExpires = parsed.toISOString();
+      } else {
+        throw new ApiError("Invalid expiry date.", 400);
+      }
+    }
+    if (hasDue) {
+      const prev = req.due_at;
+      req.due_at = nextDue;
+      logAudit(req, "operator", "request.due_date_updated", {
+        from: prev,
+        to: nextDue,
+        by: state.user.email,
+      });
+    }
+    if (hasExpires) {
+      const prevExp = req.expires_at ?? null;
+      req.expires_at = nextExpires;
+      logAudit(req, "operator", "request.expiry_updated", {
+        from: prevExp,
+        to: nextExpires,
+        by: state.user.email,
+      });
+    }
+    return { ok: true, due_at: nextDue, expires_at: nextExpires } as T;
+  }
+
+  const legalHoldMatch = pathname.match(/^\/api\/requests\/([^/]+)\/legal-hold$/);
+  if (method === "POST" && legalHoldMatch) {
+    const req = state.requests.find((r) => r.id === decodeURIComponent(legalHoldMatch[1]));
+    if (!req) throw new ApiError("Not found", 404);
+    if (req.status === "purged") {
+      throw new ApiError("Cannot place a legal hold on an already purged request.", 409);
+    }
+    const body = parseJsonBody<{ legalHold?: unknown; reason?: unknown }>(init);
+    if (typeof body.legalHold !== "boolean") {
+      throw new ApiError("Provide a legalHold boolean.", 400);
+    }
+    const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : undefined;
+    if (Boolean(req.legal_hold) !== body.legalHold) {
+      req.legal_hold = body.legalHold;
+      logAudit(
+        req,
+        "operator",
+        body.legalHold ? "request.legal_hold_enabled" : "request.legal_hold_released",
+        { by: state.user.email, ...(reason ? { reason } : {}) }
+      );
+    }
+    return { ok: true, legal_hold: Boolean(req.legal_hold) } as T;
+  }
+
+  const shredMatch = pathname.match(/^\/api\/requests\/([^/]+)\/shred$/);
+  if (method === "POST" && shredMatch) {
+    const req = state.requests.find((r) => r.id === decodeURIComponent(shredMatch[1]));
+    if (!req) throw new ApiError("Not found", 404);
+    if (req.status === "purged") {
+      throw new ApiError("Request has already been shredded.", 409);
+    }
+    if (req.legal_hold) {
+      throw new ApiError("Legal hold is active on this request. Release the legal hold before shredding.", 409);
+    }
+    const nowIso = new Date().toISOString();
+    let filesDeleted = 0;
+    for (const item of req.items) {
+      for (const u of item.uploads) {
+        state.blobs.delete(u.id);
+        uploadedBlobData.delete(u.id);
+        filesDeleted += 1;
+      }
+      item.uploads = [];
+      item.rawValue = null;
+      item.client_note = null;
+      item.review_note = null;
+      item.client_na = false;
+    }
+    state.outbox = state.outbox.filter((e) => e.request_id !== req.id);
+    const priorStatus = req.status;
+    req.status = "purged";
+    req.purge_at = nowIso;
+    req.next_reminder_at = null;
+    logAudit(req, "operator", "request.shredded", {
       by: state.user.email,
+      priorStatus,
+      filesDeleted,
+      shreddedAt: nowIso,
     });
-    return { ok: true, due_at: nextDue } as T;
+    return { ok: true, status: "purged", filesDeleted, purged_at: nowIso } as T;
   }
 
   const toggleRemMatch = pathname.match(/^\/api\/requests\/([^/]+)\/toggle-reminders$/);

@@ -54,6 +54,8 @@ function makeDetail(): RequestDetailResponse {
       purge_after_days: 30,
       purge_at: null,
       due_at: null,
+      expires_at: null,
+      legal_hold: false,
       last_opened_at: null,
       last_manual_reminder_at: null,
       completed_at: null,
@@ -157,6 +159,7 @@ describe("RequestDetailPage", () => {
   it("supports keyboard triage (J/K/Space/A/R/?) and continuous document preview", async () => {
     const user = userEvent.setup();
     let detailState = makeDetail();
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -164,10 +167,16 @@ describe("RequestDetailPage", () => {
         return jsonResponse(200, detailState);
       }
       if (url === "/api/uploads/upl_1/preview") {
-        return new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), { status: 200 });
+        return new Response("%PDF-1.4", {
+          status: 200,
+          headers: { "content-type": "application/pdf" },
+        });
       }
       if (url === "/api/uploads/upl_2/preview") {
-        return new Response(new Blob(["png"], { type: "image/png" }), { status: 200 });
+        return new Response("png", {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
       }
       if (url === "/api/requests/req_1/items/itm_1/review") {
         const body = JSON.parse(String(init?.body || "{}")) as { decision: "approved" | "rejected" };
@@ -206,7 +215,7 @@ describe("RequestDetailPage", () => {
     expect(await screen.findByText("2 of 2")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(screen.getByRole("button", { name: "Reset zoom" })).toHaveTextContent("125%");
-    expect(screen.getByAltText("maya_receipt_01.png")).toHaveAttribute("data-zoom", "125");
+    expect(await screen.findByAltText("maya_receipt_01.png")).toHaveAttribute("data-zoom", "125");
     await user.keyboard("k");
     expect(await screen.findByText("1 of 2")).toBeInTheDocument();
     await user.keyboard("j");
@@ -298,5 +307,79 @@ describe("RequestDetailPage", () => {
       expect(screen.getByRole("button", { name: "Pause chaser" })).toBeInTheDocument()
     );
     expect(await screen.findByText("Chaser error")).toBeInTheDocument();
+  });
+
+  it("toggles legal hold (blocking Shred now) and performs manual shred after release", async () => {
+    const user = userEvent.setup();
+    let detailState = makeDetail();
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/requests/req_1") {
+        return jsonResponse(200, detailState);
+      }
+      if (url === "/api/requests/req_1/legal-hold") {
+        const body = JSON.parse(String(init?.body || "{}")) as { legalHold: boolean };
+        detailState = {
+          ...detailState,
+          request: { ...detailState.request, legal_hold: body.legalHold },
+        };
+        return jsonResponse(200, { ok: true, legal_hold: body.legalHold });
+      }
+      if (url === "/api/requests/req_1/shred") {
+        detailState = {
+          ...detailState,
+          portalUrl: "",
+          request: { ...detailState.request, status: "purged" },
+        };
+        return jsonResponse(200, {
+          ok: true,
+          status: "purged",
+          filesDeleted: 2,
+          purged_at: "2026-11-29T00:00:00.000Z",
+        });
+      }
+      return jsonResponse(404, { error: "Not mocked" });
+    });
+
+    renderPage();
+    await screen.findByText("Bank Statement");
+
+    // Enable legal hold with reason
+    await user.click(screen.getByRole("button", { name: "Legal hold" }));
+    const dialog = await screen.findByRole("dialog", { name: "Place pack under legal hold" });
+    await user.type(within(dialog).getByLabelText("Audit note / reference (optional)"), "ATO review");
+    await user.click(within(dialog).getByRole("button", { name: "Enable legal hold" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/requests/req_1/legal-hold",
+        expect.objectContaining({ method: "POST" })
+      )
+    );
+    expect(await screen.findByText("Legal hold")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Shred now" })).toBeDisabled();
+
+    // Release legal hold -> Shred now becomes enabled
+    await user.click(screen.getByRole("button", { name: "Release legal hold" }));
+    const releaseDialog = await screen.findByRole("dialog", { name: "Release legal hold" });
+    await user.click(within(releaseDialog).getByRole("button", { name: "Release hold" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Shred now" })).not.toBeDisabled()
+    );
+
+    // Shred now via AlertDialog confirmation
+    await user.click(screen.getByRole("button", { name: "Shred now" }));
+    const alertDialog = await screen.findByRole("alertdialog", { name: "Shred this pack now?" });
+    await user.click(within(alertDialog).getByRole("button", { name: "Shred permanently" }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/requests/req_1/shred",
+        expect.objectContaining({ method: "POST" })
+      )
+    );
+    expect(await screen.findByText("Purged")).toBeInTheDocument();
   });
 });
