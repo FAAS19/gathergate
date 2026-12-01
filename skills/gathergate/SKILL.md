@@ -20,9 +20,11 @@ Use GatherGate's stateless MCP endpoint (`POST /mcp`) to manage client intake ch
 
 ### 1. Create a Client Intake Pack from a Template
 1. Call `list_templates` to inspect available workspace templates (built-in AU Tax, AU BAS, AU Allied Health, Agency Onboarding, Legal/KYC, Mortgage/Loan, or custom packs).
-2. Confirm the client's name, email address, pack title, and optional due date with the operator if any field is missing.
-3. Call `create_request` with `template_id`, `title`, `client_name`, `client_email`, optional `due_at` (ISO 8601), `require_otp` (recommend `true` for packs containing TFN, Medicare, NINO, SSN, or identity documents), and `send_invite: true`.
+2. Confirm the client's name, email address, pack title, and optional due date or link expiry date with the operator if any field is missing.
+3. Call `create_request` with `template_id`, `title`, `client_name`, `client_email`, optional `due_at` (ISO 8601), optional future `expires_at` (ISO 8601 link expiry), `require_otp` (recommend `true` for packs containing TFN, Medicare, NINO, SSN, or identity documents), and `send_invite: true`.
 4. Report the created `request_id`, item count, invite status, and operator `review_url`.
+
+Note: Manual cryptographic shredding (`Shred now`) and `Legal hold` toggles are intentionally interactive-session-only. Direct the operator to `review_url` whenever they need to place a legal hold or shred a pack immediately.
 
 ### 2. Triage Overdue or Incomplete Packs
 1. Call `list_overdue_requests` (optionally passing `within_days` to include packs due soon) or `list_requests` filtered by `status: "open"` or `status: "in_review"`.

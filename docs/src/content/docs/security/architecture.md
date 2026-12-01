@@ -35,8 +35,11 @@ Every upload is inspected by binary signature (`src/security/magic-bytes.ts`), n
 - `POST /mcp` is Bearer-only (rejecting browser cookies), validates `Origin` headers, and returns pack metadata only (never raw files, client notes, submitted text values, workspace secrets, or magic-link tokens).
 - Outbound webhooks enforce `redirect: "error"` and, under `MULTI_TENANT=true`, block private/loopback/link-local IPv4 and IPv6 ranges with DNS-pinned connections for both webhooks and workspace SMTP.
 
-### 6. Automated Retention & Purging
-Completed packs schedule automatic cryptographic blob deletion and sensitive field erasure (`purge_at`), defaulting to **14 days** when sensitive national ID validators are present and **30 days** otherwise. Prior `webhook_deliveries` payloads are shredded before dispatching the minimal `request.purged` metadata event.
+### 6. Retention Auto-Purge, Link Expiry, Manual Shred & Legal Hold
+- **Scheduled auto-purge**: Completed and expired packs schedule automatic cryptographic blob deletion and sensitive field erasure (`purge_at`), defaulting to **14 days** when sensitive national ID validators are present and **30 days** otherwise. Prior `webhook_deliveries` payloads are shredded before dispatching the minimal `request.purged` metadata event.
+- **Optional link expiry (`expires_at`)**: Operators (via the UI, REST API, or MCP `create_request`) can set a future expiry timestamp on a request link. Both portal/API routes and the background `runExpirySweep` cron enforce expiry, closing the magic link (`HTTP 410`), halting reminders, scheduling `purge_at`, and recording `request.expired` in `audit_events`.
+- **Immediate manual shredding (`POST /api/requests/:id/shred`)**: Interactive-session-only (`requireSessionOnly`, blocked for API keys and MCP) control allowing operators to immediately cryptographically delete encrypted blobs, submitted field values, notes, outbox emails, OTP/client sessions, pre-purge webhook payloads, and magic tokens, logging `request.shredded` and dispatching a metadata-only `request.purged` webhook.
+- **Admin-only audited legal hold (`POST /api/requests/:id/legal-hold`)**: Interactive-session-only toggle with an optional audit reason that logs `request.legal_hold_enabled` / `request.legal_hold_released` and blocks both automated `runPurgeSweep` and manual `Shred now` (`409 Conflict`) while active.
 
 ## Out-of-Scope Threat Boundaries
 
