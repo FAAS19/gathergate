@@ -12,7 +12,7 @@
 - [1-Click Self-Hosted Deploy Templates (Markdown)](https://gathergate.app/docs/deployment/one-click-templates.md): Render (`render.yaml`), Coolify, Dokploy, Railway, Umbrel, CasaOS, and Fly.io manifests.
 - [Interactive Browser Demo](https://gathergate.app/demo/#/): Full client portal and operator review console in the browser (no server required).
 - [Source Repository](https://github.com/FAAS19/gathergate): MIT-licenced source code, Dockerfiles, and Playwright test suite.
-- [MCP Registry Manifest](https://github.com/FAAS19/gathergate/blob/main/server.json): Official MCP server registration metadata.
+- [Official MCP Registry (`app.gathergate/gathergate`)](https://registry.modelcontextprotocol.io/v0.1/servers?search=gathergate): Live Official MCP Registry listing backed by `server.json` and `smithery.yaml`.
 - [Bundled Agent Skill (SKILL.md, SEP-2640)](https://github.com/FAAS19/gathergate/blob/main/skills/gathergate/SKILL.md): Agent skill instructions served via `skill://gathergate/SKILL.md`.
 - [Security Policy](https://github.com/FAAS19/gathergate/blob/main/SECURITY.md): Threat model and vulnerability disclosure policy.
 - [Contact](mailto:contact@tensorforge.dev): `contact@tensorforge.dev`

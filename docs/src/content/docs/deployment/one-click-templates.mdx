@@ -33,11 +33,11 @@ Use [`deploy/coolify/docker-compose.yml`](https://github.com/FAAS19/gathergate/b
 4. Click **Deploy** and verify `/healthz`.
   </TabItem>
   <TabItem label="Dokploy">
-Use [`deploy/dokploy/docker-compose.yml`](https://github.com/FAAS19/gathergate/blob/main/deploy/dokploy/docker-compose.yml) and [`deploy/dokploy/template.toml`](https://github.com/FAAS19/gathergate/blob/main/deploy/dokploy/template.toml):
+GatherGate is available directly in the official **Dokploy Templates** catalog ([`Dokploy/templates#1413`](https://github.com/Dokploy/templates/pull/1413)), or you can import [`deploy/dokploy/docker-compose.yml`](https://github.com/FAAS19/gathergate/blob/main/deploy/dokploy/docker-compose.yml) and [`deploy/dokploy/template.toml`](https://github.com/FAAS19/gathergate/blob/main/deploy/dokploy/template.toml) manually:
 
-1. In Dokploy, create a new **Compose** service using `deploy/dokploy/docker-compose.yml`.
+1. In Dokploy, choose **Create Service > Template** and search for **GatherGate** (or create a Compose service from `deploy/dokploy/docker-compose.yml`).
 2. Attach a domain pointing to service `gathergate` on port `3080` with HTTPS enabled.
-3. Set `BASE_URL=https://your-domain` and `MASTER_KEY` (`openssl rand -hex 32`) in **Environment**, then deploy.
+3. Verify `BASE_URL=https://your-domain` and `MASTER_KEY` (`openssl rand -hex 32`) in **Environment**, then deploy.
   </TabItem>
   <TabItem label="Railway">
 Use [`deploy/railway/railway.json`](https://github.com/FAAS19/gathergate/blob/main/deploy/railway/railway.json):
