@@ -8,13 +8,13 @@
     "url": "https://github.com/FAAS19/gathergate",
     "source": "github"
   },
-  "version": "1.1.2",
+  "version": "1.2.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "gathergate",
-      "version": "1.1.2",
+      "version": "1.2.0",
       "runtimeHint": "npx",
       "runtimeArguments": [
         {
