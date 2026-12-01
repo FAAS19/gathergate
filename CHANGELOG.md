@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-01
+
+### Added
+- **Request Lifecycle Controls (#63):** Added optional `expires_at` link expiry across `POST /api/requests`, `PATCH /api/requests/:id`, MCP `create_request`, and the operator UI with append-only migration `006_request_lifecycle_controls`, proactive `runExpirySweep`, and `request.expired` audit events; added interactive-session-only immediate cryptographic shredding (`POST /api/requests/:id/shred`) logging `request.shredded` and emitting metadata-only `request.purged` webhooks; and added admin-only audited legal holds (`POST /api/requests/:id/legal-hold`) blocking both scheduled purges and manual shredding (`409 Conflict`) while active.
+- **Launch Polish, US Demo Pack & Smithery Packaging (#64):** Added uncollapsed Production Self-Hosting Notes in `README.md`, promoted a seeded `US Contractor W-9 & Onboarding Pack` (`Northwind Studio LLC`) in the interactive browser demo, clarified the unrestricted MIT self-hosted pledge in `site/src/components/CloudFooter.tsx`, and added `smithery.yaml` for `npx -y gathergate mcp`.
+
+### Fixed
+- **Social Preview Framing (#62):** Added horizontal safe-zone padding to `social-preview.png` and updated `e2e/capture-showcase.mjs` framing.
+
 ## [1.1.2] - 2026-11-29
 
 ### Fixed

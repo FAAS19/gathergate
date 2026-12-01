@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gathergate
 category: files
 name: GatherGate
-version: "1.1.2"
+version: "1.2.0"
 tagline: Self-hosted magic-link client document checklist and encrypted intake vault
 description: >-
   GatherGate is an open-source, self-hosted client document collection portal,
@@ -24,8 +24,8 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  v1.1.2 hardens streaming ZIP export, fail-closed webhook signing, UTF-8/OpenXML
-  upload validation, MCP schema checks, ReviewSheet keyboard triage, and HTTP Range
-  media delivery.
+  v1.2.0 adds request lifecycle controls (optional link expiry, immediate manual
+  cryptographic shredding, and admin-only audited legal holds), plus production
+  self-hosting guidance, a US W-9 demo pack, and Smithery MCP packaging.
 submitter: TensorForge
 submission: https://github.com/FAAS19/gathergate
