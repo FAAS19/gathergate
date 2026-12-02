@@ -18,6 +18,7 @@ Self-hosted, open-source alternative to Content Snare and FileInvite. Collect cl
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.13-339933?style=flat&logo=nodedotjs&logoColor=white" alt="Node >= 22.13" /></a>
   <a href="Dockerfile"><img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?style=flat&logo=docker&logoColor=white" alt="Docker amd64 and arm64" /></a>
   <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/WCAG%202.2-AA-7c3aed?style=flat" alt="WCAG 2.2 AA" /></a>
+  <a href="https://glama.ai/mcp/servers/FAAS19/gathergate"><img src="https://glama.ai/mcp/servers/FAAS19/gathergate/badges/score.svg" alt="Glama MCP Score" height="20" /></a>
 </p>
 
 <p>
