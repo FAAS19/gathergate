@@ -110,13 +110,52 @@ interface McpToolDefinition {
     openWorldHint: boolean;
   };
   inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
 }
+
+const REQUEST_COUNTS_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["total", "pending", "submitted", "approved", "rejected"],
+  properties: {
+    total: { type: "integer" },
+    pending: { type: "integer" },
+    submitted: { type: "integer" },
+    approved: { type: "integer" },
+    rejected: { type: "integer" },
+  },
+};
+
+const REQUEST_SUMMARY_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["request_id", "title", "status", "counts", "review_url"],
+  properties: {
+    request_id: { type: "string" },
+    title: { type: "string" },
+    client_name: { anyOf: [{ type: "string" }, { type: "null" }] },
+    client_email_masked: { anyOf: [{ type: "string" }, { type: "null" }] },
+    status: { type: "string", enum: ["open", "in_review", "completed", "expired", "purged"] },
+    require_otp: { type: "boolean" },
+    due_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+    expires_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+    legal_hold: { type: "boolean" },
+    created_at: { type: "string" },
+    last_opened_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+    reminders_sent: { type: "integer" },
+    max_reminders: { type: "integer" },
+    reminders_paused: { type: "boolean" },
+    next_reminder_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+    completed_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+    purge_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+    counts: REQUEST_COUNTS_SCHEMA,
+    review_url: { type: "string" },
+  },
+};
 
 export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "list_templates",
     description:
-      "List checklist templates available in this workspace (metadata and item structure only).",
+      "List all checklist templates in this workspace (unpaginated, metadata and item structure only). Call this first to obtain a valid template_id before calling create_request; use list_requests to inspect active client packs instead.",
     requiredScope: "mcp:read",
     annotations: {
       readOnlyHint: true,
@@ -129,11 +168,47 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
       additionalProperties: false,
       properties: {},
     },
+    outputSchema: {
+      type: "object",
+      required: ["workspace_name", "templates"],
+      properties: {
+        workspace_name: { type: "string" },
+        templates: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["template_id", "name", "is_builtin", "item_count", "has_sensitive_items", "items"],
+            properties: {
+              template_id: { type: "string" },
+              name: { type: "string" },
+              description: { anyOf: [{ type: "string" }, { type: "null" }] },
+              is_builtin: { type: "boolean" },
+              item_count: { type: "integer" },
+              has_sensitive_items: { type: "boolean" },
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["section", "label", "kind", "required", "validator"],
+                  properties: {
+                    section: { type: "string" },
+                    label: { type: "string" },
+                    kind: { type: "string" },
+                    required: { type: "boolean" },
+                    validator: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
   },
   {
     name: "list_requests",
     description:
-      "List client intake requests with progress counts and operator review_url deep links. Strictly metadata-only: never returns sensitive values, client notes, file names, file bytes, or magic-link tokens.",
+      "List client intake requests ordered newest-first (capped by limit, no cursor pagination) with progress counts and operator review_url links. Use this for general or status-filtered browsing; prefer list_overdue_requests for deadline triage and get_request_status for per-item detail. Strictly metadata-only: never returns sensitive values, client notes, file names, file bytes, or magic-link tokens.",
     requiredScope: "mcp:read",
     annotations: {
       readOnlyHint: true,
@@ -148,21 +223,30 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
         status: {
           type: "string",
           enum: ["open", "in_review", "completed", "expired", "purged"],
-          description: "Optional status filter.",
+          description: "Optional status filter. Omit to return requests across all statuses.",
         },
         limit: {
           type: "integer",
           minimum: 1,
           maximum: 50,
-          description: "Maximum number of requests to return (default 20, max 50).",
+          description: "Maximum number of requests to return, newest first (default 20, max 50).",
         },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["workspace_name", "count", "requests"],
+      properties: {
+        workspace_name: { type: "string" },
+        count: { type: "integer" },
+        requests: { type: "array", items: REQUEST_SUMMARY_SCHEMA },
       },
     },
   },
   {
     name: "get_request_status",
     description:
-      "Get metadata-only checklist progress and per-item completion states for one request, plus its operator review_url. Never exposes decrypted text values, national IDs, client notes, or uploaded files.",
+      "Get metadata-only checklist progress, per-item completion states, and operator review_url for one request. Call after obtaining request_id from list_requests or list_overdue_requests; returns an error if request_id is unknown or outside this workspace. Never exposes decrypted text values, national IDs, client notes, or uploaded files.",
     requiredScope: "mcp:read",
     annotations: {
       readOnlyHint: true,
@@ -178,7 +262,37 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
         request_id: {
           type: "string",
           minLength: 1,
-          description: "GatherGate request ID (e.g. req_...).",
+          description: "GatherGate request ID (e.g. req_...) returned by list_requests, list_overdue_requests, or create_request.",
+        },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["request_id", "title", "status", "counts", "review_url", "items"],
+      properties: {
+        ...(REQUEST_SUMMARY_SCHEMA.properties as Record<string, unknown>),
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["item_id", "position", "section", "label", "kind", "required", "validator", "is_sensitive", "status", "upload_count"],
+            properties: {
+              item_id: { type: "string" },
+              position: { type: "integer" },
+              section: { type: "string" },
+              label: { type: "string" },
+              kind: { type: "string" },
+              required: { type: "boolean" },
+              validator: { type: "string" },
+              is_sensitive: { type: "boolean" },
+              status: { type: "string" },
+              client_na: { type: "boolean" },
+              has_value: { type: "boolean" },
+              has_client_note: { type: "boolean" },
+              upload_count: { type: "integer" },
+              updated_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+            },
+          },
         },
       },
     },
@@ -186,7 +300,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "list_overdue_requests",
     description:
-      "List active open or in-review requests whose due_at has passed (or is due within within_days), including outstanding item labels and operator review_url links.",
+      "List active open or in-review requests whose due_at has passed (or falls due within the next within_days), sorted by soonest due_at ascending (capped by limit, no cursor pagination), including outstanding item labels and operator review_url links. Use this for deadline triage before calling send_reminder or update_due_date; use list_requests to browse non-overdue, completed, expired, or purged packs.",
     requiredScope: "mcp:read",
     annotations: {
       readOnlyHint: true,
@@ -202,13 +316,45 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           type: "integer",
           minimum: 0,
           maximum: 30,
-          description: "Include active packs due within the next N days (default 0 = overdue only).",
+          description: "Include active packs due within the next N days (default 0 = already overdue only, max 30).",
         },
         limit: {
           type: "integer",
           minimum: 1,
           maximum: 50,
-          description: "Maximum number of overdue requests to return (default 50, max 50).",
+          description: "Maximum number of overdue requests to return, soonest due_at first (default 50, max 50).",
+        },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["as_of", "within_days", "count", "requests"],
+      properties: {
+        as_of: { type: "string" },
+        within_days: { type: "integer" },
+        count: { type: "integer" },
+        requests: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["request_id", "title", "status", "counts", "review_url", "is_overdue", "outstanding_items"],
+            properties: {
+              ...(REQUEST_SUMMARY_SCHEMA.properties as Record<string, unknown>),
+              is_overdue: { type: "boolean" },
+              outstanding_items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["label", "status", "required"],
+                  properties: {
+                    label: { type: "string" },
+                    status: { type: "string" },
+                    required: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -216,7 +362,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: "create_request",
     description:
-      "Create a new client document checklist request from an existing workspace template and optionally email the magic-link invite directly to the client. Requires requests:write scope. Returns request_id and operator review_url (never the raw client magic token).",
+      "Create a new client document checklist request from an existing workspace template and optionally email the magic-link invite. Call list_templates first to obtain a valid template_id; not idempotent (check list_requests before retrying after a timeout to avoid duplicates). Requires requests:write scope; returns request_id and operator review_url (never the raw client magic token) and errors on unknown template_id, invalid email, or non-future expires_at.",
     requiredScope: "requests:write",
     annotations: {
       readOnlyHint: false,
@@ -229,38 +375,73 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
       additionalProperties: false,
       required: ["template_id", "title", "client_name", "client_email"],
       properties: {
-        template_id: { type: "string", minLength: 1 },
-        title: { type: "string", minLength: 1, maxLength: 200 },
-        client_name: { type: "string", minLength: 1, maxLength: 120 },
-        client_email: { type: "string", minLength: 3, maxLength: 200 },
+        template_id: {
+          type: "string",
+          minLength: 1,
+          description: "Workspace template ID (e.g. tpl_...) obtained from list_templates.",
+        },
+        title: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+          description: "Short display title for the checklist pack shown to operators and the client (1-200 chars).",
+        },
+        client_name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+          description: "Full name or business name of the client receiving the checklist (1-120 chars).",
+        },
+        client_email: {
+          type: "string",
+          minLength: 3,
+          maxLength: 200,
+          description: "Client email address used for invite delivery, reminders, and optional OTP verification.",
+        },
         due_at: {
           type: "string",
-          description: "Optional ISO 8601 deadline timestamp.",
+          description: "Optional ISO 8601 deadline timestamp (e.g. 2026-06-30T17:00:00Z).",
         },
         expires_at: {
           type: "string",
-          description: "Optional ISO 8601 link expiry timestamp after which the magic link closes automatically.",
+          description: "Optional future ISO 8601 link expiry timestamp after which the magic link closes automatically.",
         },
         require_otp: {
           type: "boolean",
-          description: "Require 6-digit email OTP before the client opens the pack (recommended for sensitive packs).",
+          description: "Require 6-digit email OTP before the client opens the pack (defaults to true when template has sensitive validators).",
         },
         send_invite: {
           type: "boolean",
-          description: "Email the client portal invite immediately (default true).",
+          description: "Email the client portal invite immediately (default true; set false to create without sending).",
         },
         welcome_note: {
           type: "string",
           maxLength: 2000,
-          description: "Optional personalised note shown at the top of the client checklist.",
+          description: "Optional personalised note shown at the top of the client checklist (max 2000 chars).",
         },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["request_id", "title", "status", "item_count", "require_otp", "invite_sent", "review_url"],
+      properties: {
+        request_id: { type: "string" },
+        title: { type: "string" },
+        status: { type: "string" },
+        item_count: { type: "integer" },
+        require_otp: { type: "boolean" },
+        due_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+        expires_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+        invite_sent: { type: "boolean" },
+        invite_error: { type: "string" },
+        review_url: { type: "string" },
       },
     },
   },
   {
     name: "send_reminder",
     description:
-      "Send a polite manual reminder email for an active request with outstanding items (enforces the 15-minute cooldown). Requires requests:write scope.",
+      "Send a manual reminder email for an active open or in-review request with outstanding items. Obtain request_id from list_overdue_requests or list_requests (do not call for completed, expired, or purged packs); requires requests:write scope and returns an error if the request is missing, closed, has no outstanding items, or was reminded within the last 15-minute cooldown.",
     requiredScope: "requests:write",
     annotations: {
       readOnlyHint: false,
@@ -273,14 +454,30 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
       additionalProperties: false,
       required: ["request_id"],
       properties: {
-        request_id: { type: "string", minLength: 1 },
+        request_id: {
+          type: "string",
+          minLength: 1,
+          description: "Active GatherGate request ID (e.g. req_...) obtained from list_overdue_requests or list_requests.",
+        },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["ok", "request_id", "reminders_sent", "outstanding_count", "review_url"],
+      properties: {
+        ok: { type: "boolean" },
+        request_id: { type: "string" },
+        reminders_sent: { type: "integer" },
+        outstanding_count: { type: "integer" },
+        next_reminder_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+        review_url: { type: "string" },
       },
     },
   },
   {
     name: "update_due_date",
     description:
-      "Update or clear the due_at deadline on an active request. Requires requests:write scope.",
+      "Update or clear the due_at deadline on an active open or in-review request. Obtain request_id from list_requests or list_overdue_requests (do not call on completed, expired, or purged packs); requires requests:write scope and returns an error if the request is missing, closed, or due_at is not a valid ISO 8601 timestamp or null.",
     requiredScope: "requests:write",
     annotations: {
       readOnlyHint: false,
@@ -293,11 +490,25 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
       additionalProperties: false,
       required: ["request_id", "due_at"],
       properties: {
-        request_id: { type: "string", minLength: 1 },
+        request_id: {
+          type: "string",
+          minLength: 1,
+          description: "Active GatherGate request ID (e.g. req_...) obtained from list_requests or list_overdue_requests.",
+        },
         due_at: {
           anyOf: [{ type: "string" }, { type: "null" }],
-          description: "ISO 8601 timestamp, or null to clear the due date.",
+          description: "ISO 8601 deadline timestamp (e.g. 2026-06-30T17:00:00Z), or null to clear the due date.",
         },
+      },
+    },
+    outputSchema: {
+      type: "object",
+      required: ["ok", "request_id", "due_at", "review_url"],
+      properties: {
+        ok: { type: "boolean" },
+        request_id: { type: "string" },
+        due_at: { anyOf: [{ type: "string" }, { type: "null" }] },
+        review_url: { type: "string" },
       },
     },
   },
@@ -692,6 +903,7 @@ export async function handleMcpJsonRpc(
           name: t.name,
           description: t.description,
           inputSchema: t.inputSchema,
+          outputSchema: t.outputSchema,
           annotations: t.annotations,
         })),
       },
