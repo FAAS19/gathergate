@@ -784,6 +784,121 @@ export async function runMcpStdioBridge(options: McpBridgeOptions): Promise<numb
   return 0;
 }
 
+export interface McpDemoBridgeOptions {
+  timeoutMs?: number;
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
+  errorOutput?: NodeJS.WritableStream;
+}
+
+/**
+ * Self-contained ephemeral demo MCP stdio server: boots an isolated temporary SQLite
+ * workspace seeded with synthetic Australian intake packs, mints a real scoped API key,
+ * and bridges stdin/stdout JSON-RPC through the production Hono POST /mcp handler in-process.
+ * Discards all temporary state on exit.
+ */
+export async function runMcpDemoStdioBridge(options: McpDemoBridgeOptions = {}): Promise<number> {
+  const errorOutput = options.errorOutput ?? process.stderr;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "gathergate-mcp-demo-"));
+  try {
+    fs.chmodSync(tempDir, 0o700);
+  } catch {
+    // Best-effort POSIX permission hardening; ignored on Windows.
+  }
+
+  let db: { close: () => void } | null = null;
+  try {
+    const [
+      { MemoryEmailAdapter },
+      { createStorageAdapter },
+      { createApp },
+      { loadConfig },
+      { openDatabase },
+      { seedDemoWorkspace },
+      { generateApiKey, hashPassword },
+    ] = await Promise.all([
+      import("./adapters/email.js"),
+      import("./adapters/storage.js"),
+      import("./app.js"),
+      import("./config.js"),
+      import("./db/client.js"),
+      import("./jobs/demo.js"),
+      import("./security/auth.js"),
+    ]);
+
+    const config = loadConfig({
+      DATA_DIR: tempDir,
+      HOST: "127.0.0.1",
+      PORT: "3080",
+      BASE_URL: "http://127.0.0.1:3080",
+      EMAIL_BACKEND: "console",
+      STORAGE_BACKEND: "local",
+      CRON_INTERVAL_MINUTES: "0",
+      MASTER_KEY: crypto.randomBytes(32).toString("hex"),
+    });
+
+    const openedDb = openDatabase(config.dbPath);
+    db = openedDb;
+    const storage = createStorageAdapter(config);
+    const email = new MemoryEmailAdapter();
+    const { app, store } = createApp({ config, db: openedDb, storage, email });
+
+    const { workspace, user } = store.createInitialWorkspaceWithUser({
+      workspaceName: "GatherGate Demo Practice",
+      email: "demo@gathergate.local",
+      passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
+      plan: "self_hosted",
+      maxActiveRequests: 1000,
+      maxStorageBytes: 1024 * 1024 * 1024,
+    });
+
+    await seedDemoWorkspace({
+      store,
+      storage,
+      workspaceId: workspace.id,
+      masterKey: config.masterKey,
+      baseUrl: config.baseUrl,
+    });
+
+    const minted = generateApiKey();
+    store.createApiKey({
+      workspaceId: workspace.id,
+      name: "ephemeral-mcp-demo",
+      keyPrefix: minted.keyPrefix,
+      keyHash: minted.keyHash,
+      scopes: ["mcp:read", "requests:write"],
+      createdByUserId: user.id,
+      actorEmail: user.email,
+      expiresAt: null,
+    });
+
+    errorOutput.write(
+      "[GatherGate MCP] Ephemeral demo workspace ready (in-process sandbox; data discarded on exit).\n"
+    );
+
+    return await runMcpStdioBridge({
+      url: config.baseUrl,
+      apiKey: minted.rawKey,
+      timeoutMs: options.timeoutMs,
+      input: options.input,
+      output: options.output,
+      errorOutput,
+      fetchImpl: (input, init) => Promise.resolve(app.fetch(new Request(input, init))),
+    });
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore DB close errors during ephemeral cleanup.
+    }
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temporary directory cleanup errors.
+    }
+  }
+}
+
 export interface GeneratedClientSetup {
   client: SetupClient;
   transport: SetupTransport;
@@ -1233,14 +1348,14 @@ export function formatHelpText(): string {
     "Usage:",
     "  gathergate [serve] [--port <port>] [--host <host>] [--data-dir <dir>]",
     "  gathergate doctor [--url <url>] [--json]",
-    "  gathergate mcp [--url <url>] [--timeout <ms>]",
+    "  gathergate mcp [--url <url>] [--timeout <ms>] [--demo]",
     "  gathergate setup [--client <name>] [--url <url>] [--transport <stdio|http>] [--write] [--config-path <path>]",
     "  gathergate --help | --version",
     "",
     "Commands:",
     "  serve   Start the HTTP server (default when no subcommand is given).",
     "  doctor  Run read-only environment, storage, SQLite, and MCP diagnostics.",
-    "  mcp     Run the zero-dependency stdio-to-HTTP MCP bridge (uses GATHERGATE_URL & GATHERGATE_API_KEY).",
+    "  mcp     Run the zero-dependency stdio-to-HTTP MCP bridge (uses GATHERGATE_URL & GATHERGATE_API_KEY, or --demo for an ephemeral sandbox).",
     "  setup   Print (or with --write, safely merge) MCP client config.",
     `          Clients: ${SUPPORTED_SETUP_CLIENTS.join(", ")}`,
     "",
@@ -1248,6 +1363,7 @@ export function formatHelpText(): string {
     "  npx gathergate",
     "  npx gathergate doctor --url https://intake.yourfirm.com.au",
     "  npx gathergate setup --client claude-desktop --url http://127.0.0.1:3080",
+    "  npx gathergate mcp --demo",
     "  GATHERGATE_URL=http://127.0.0.1:3080 GATHERGATE_API_KEY=gg_live_... npx gathergate mcp",
   ].join("\n");
 }
@@ -1376,7 +1492,7 @@ export async function runCli(
   }
 
   if (command === "mcp") {
-    let values: { url?: string; timeout?: string; help?: boolean };
+    let values: { url?: string; timeout?: string; demo?: boolean; help?: boolean };
     try {
       const parsed = parseArgs({
         args: rest,
@@ -1385,6 +1501,7 @@ export async function runCli(
         options: {
           url: { type: "string" },
           timeout: { type: "string" },
+          demo: { type: "boolean" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -1397,7 +1514,10 @@ export async function runCli(
       stdout.write(`${formatHelpText()}\n`);
       return 0;
     }
-    const rawUrl = values.url?.trim() || env.GATHERGATE_URL?.trim() || "http://127.0.0.1:3080";
+    if (values.demo && values.url?.trim()) {
+      stderr.write("[GatherGate MCP] Cannot combine --demo with --url.\n");
+      return 1;
+    }
     let timeoutMs: number | undefined;
     if (values.timeout !== undefined) {
       if (!/^\d+$/.test(values.timeout.trim())) {
@@ -1406,6 +1526,17 @@ export async function runCli(
       }
       timeoutMs = Number.parseInt(values.timeout.trim(), 10);
     }
+    const demoEnvEnabled = /^(1|true)$/i.test((env.GATHERGATE_MCP_DEMO ?? "").trim());
+    const hasExplicitUrl = Boolean(values.url?.trim() || env.GATHERGATE_URL?.trim());
+    if (values.demo || (demoEnvEnabled && !hasExplicitUrl)) {
+      return runMcpDemoStdioBridge({
+        timeoutMs,
+        input: io?.stdin,
+        output: stdout,
+        errorOutput: stderr,
+      });
+    }
+    const rawUrl = values.url?.trim() || env.GATHERGATE_URL?.trim() || "http://127.0.0.1:3080";
     try {
       normalizeMcpEndpointUrl(rawUrl);
     } catch (err) {
