@@ -18,6 +18,8 @@ Self-hosted, open-source alternative to Content Snare and FileInvite. Collect cl
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.13-339933?style=flat&logo=nodedotjs&logoColor=white" alt="Node >= 22.13" /></a>
   <a href="Dockerfile"><img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?style=flat&logo=docker&logoColor=white" alt="Docker amd64 and arm64" /></a>
   <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/WCAG%202.2-AA-7c3aed?style=flat" alt="WCAG 2.2 AA" /></a>
+  <a href="https://coderabbit.ai"><img src="https://img.shields.io/coderabbit/prs/github/FAAS19/gathergate?utm_source=oss&amp;utm_medium=github&amp;utm_campaign=FAAS19%2Fgathergate&amp;labelColor=171717&amp;color=FF570A&amp;link=https%3A%2F%2Fcoderabbit.ai&amp;label=CodeRabbit+Reviews" alt="CodeRabbit Pull Request Reviews" /></a>
+  <a href="https://glama.ai/mcp/servers/FAAS19/gathergate"><img src="https://glama.ai/mcp/servers/FAAS19/gathergate/badges/score.svg" alt="Glama MCP Score" height="20" /></a>
 </p>
 
 <p>
@@ -33,11 +35,9 @@ Self-hosted, open-source alternative to Content Snare and FileInvite. Collect cl
 
 </div>
 
-https://github.com/user-attachments/assets/09ed3f8d-235d-4870-ab72-3722d67daae1
+[![Watch the 51-second GatherGate product walkthrough with English captions](site/public/social-preview.png)](https://gathergate.app/#watch)
 
-<p align="center">
-  <sub>51-second product walkthrough (1080p, audio) &middot; <a href="https://gathergate.app/#watch">Watch with English captions on gathergate.app</a></sub>
-</p>
+*51-second product walkthrough (1080p, audio) - [Watch with English captions on gathergate.app](https://gathergate.app/#watch)*
 
 ## Why GatherGate
 
@@ -89,21 +89,13 @@ When `MASTER_KEY` is unset, GatherGate generates a 32-byte key at `DATA_DIR/.mas
 
 ## Product Tour
 
-**Operator Console** (`J`/`K` row selection and `Enter` to open requests from the console, `Space`/`A`/`R` review triage inside `ReviewSheet`, unified status filters, and automated reminder counters; toggles between dark zinc and Daylight themes and adapts automatically to your GitHub theme):
+**Operator Console** (`J`/`K` row selection and `Enter` to open requests from the console, `Space`/`A`/`R` review triage inside `ReviewSheet`, unified status filters, and automated reminder counters; toggles between dark zinc and Daylight themes):
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/dashboard-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/operator-dashboard.png" />
-  <img alt="GatherGate operator dashboard showing active intake packs, verification counts, and follow-up status" src="site/public/screenshots/operator-dashboard.png" width="100%" />
-</picture>
+![GatherGate operator dashboard showing active intake packs, verification counts, and follow-up status](site/public/screenshots/operator-dashboard.png)
 
 **Inline Decrypted Review (`ReviewSheet`)** (inspect decrypted PDFs, tax invoice scans, and CSV/text files inside a sandboxed drawer with `Space`, approve and advance with `A`, or request revisions with `R`):
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/review-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/operator-review.png" />
-  <img alt="GatherGate inline review drawer displaying a decrypted client tax invoice alongside approve and revision controls" src="site/public/screenshots/operator-review.png" width="100%" />
-</picture>
+![GatherGate inline review drawer displaying a decrypted client tax invoice alongside approve and revision controls](site/public/screenshots/operator-review.png)
 
 **Passwordless Client Portal** (white-labelled with your practice colours and logo, automatic debounced saves, optional 6-digit email OTP, N/A notes, and mobile camera capture):
 

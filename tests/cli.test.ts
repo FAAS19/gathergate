@@ -6,7 +6,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import test from "node:test";
 import { serve } from "@hono/node-server";
 import { MemoryEmailAdapter } from "../src/adapters/email.js";
@@ -951,5 +951,112 @@ test("CLI hardening: WAL checkpoint updates header schema_v and compiled dist/in
   } finally {
     db?.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("gathergate mcp --demo runs self-contained ephemeral sandbox with real auth and zero stdout noise", async () => {
+  // 1. Combining --demo with --url fails closed
+  {
+    const out = captureStream();
+    const err = captureStream();
+    const code = await runCli(["mcp", "--demo", "--url", "http://127.0.0.1:3080"], {
+      stdout: out.stream,
+      stderr: err.stream,
+    });
+    assert.equal(code, 1);
+    assert.match(err.text(), /Cannot combine --demo with --url/);
+  }
+
+  // 2. --demo initializes, lists all 7 tools, reads bundled skill, and queries seeded requests
+  {
+    const frames = [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "test-inspector", version: "1.0.0" },
+        },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "resources/read",
+        params: { uri: "skill://gathergate/SKILL.md" },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "list_requests", arguments: { limit: 10 } },
+      }),
+    ];
+    const stdin = Readable.from([`${frames.join("\n")}\n`]);
+    const out = captureStream();
+    const err = captureStream();
+
+    const code = await runCli(["mcp", "--demo"], {
+      stdin,
+      stdout: out.stream,
+      stderr: err.stream,
+      env: {},
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(err.text(), /Ephemeral demo workspace ready/);
+
+    const responses = out
+      .text()
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.equal(responses.length, 4, "Expected 4 JSON-RPC responses (notification produces no frame)");
+
+    const initResult = responses[0].result as { protocolVersion: string; serverInfo: { name: string } };
+    assert.equal(initResult.protocolVersion, "2025-11-25");
+    assert.equal(initResult.serverInfo.name, "gathergate");
+
+    const toolsResult = responses[1].result as { tools: Array<{ name: string }> };
+    assert.equal(toolsResult.tools.length, 7);
+
+    const skillResult = responses[2].result as { contents: Array<{ uri: string; text: string }> };
+    assert.equal(skillResult.contents[0].uri, "skill://gathergate/SKILL.md");
+    assert.match(skillResult.contents[0].text, /GatherGate/);
+
+    const listResult = responses[3].result as { structuredContent: { requests: Array<{ title: string }> } };
+    assert.ok(listResult.structuredContent.requests.length >= 3, "Expected seeded demo requests");
+  }
+
+  // 3. GATHERGATE_MCP_DEMO=true activates demo only when GATHERGATE_URL is unset
+  {
+    const stdin = Readable.from([`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })}\n`]);
+    const out = captureStream();
+    const err = captureStream();
+    const code = await runCli(["mcp"], {
+      stdin,
+      stdout: out.stream,
+      stderr: err.stream,
+      env: { GATHERGATE_MCP_DEMO: "true" },
+    });
+    assert.equal(code, 0, err.text());
+    const parsed = JSON.parse(out.text().trim()) as { result: { tools: unknown[] } };
+    assert.equal(parsed.result.tools.length, 7);
+  }
+
+  // 4. Explicit GATHERGATE_URL overrides GATHERGATE_MCP_DEMO=true (requires real API key)
+  {
+    const out = captureStream();
+    const err = captureStream();
+    const code = await runCli(["mcp"], {
+      stdin: Readable.from([]),
+      stdout: out.stream,
+      stderr: err.stream,
+      env: { GATHERGATE_MCP_DEMO: "true", GATHERGATE_URL: "http://127.0.0.1:3080" },
+    });
+    assert.equal(code, 1);
+    assert.match(err.text(), /GATHERGATE_API_KEY is required/);
   }
 });
