@@ -47,7 +47,7 @@ Deploy directly using the official **[GatherGate Railway 1-Click Template](https
 3. `BASE_URL` automatically falls back to `https://<RAILWAY_PUBLIC_DOMAIN>` (set `BASE_URL` explicitly if you attach a custom domain). Copy the generated `MASTER_KEY` from Railway's Variables tab into an offline backup so encrypted vault backups remain recoverable.
 4. Confirm `https://<your-domain>/healthz` returns HTTP `200`, then open `/` for first-run workspace setup.
 
-To deploy from source instead, create a Railway service from `FAAS19/gathergate` using the `DOCKERFILE` builder with Config File Path [`/deploy/railway/railway.json`](https://github.com/FAAS19/gathergate/blob/main/deploy/railway/railway.json), attach a `/data` volume (`1` replica), and set `NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=3080`, `DATA_DIR=/data`, `TRUST_PROXY=true`, and `MASTER_KEY` (`openssl rand -hex 32`).
+To deploy from source instead, create a Railway service from `FAAS19/gathergate` using the `DOCKERFILE` builder with Config File Path [`/deploy/railway/railway.json`](https://github.com/FAAS19/gathergate/blob/main/deploy/railway/railway.json), attach a `/data` volume (`1` replica), set `NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=3080`, `DATA_DIR=/data`, `TRUST_PROXY=true`, and `MASTER_KEY` (`openssl rand -hex 32`), and enable **Settings > Networking > Public Networking > Generate Domain** (or attach a custom domain) targeting port `3080`.
   </TabItem>
   <TabItem label="Umbrel">
 Manifests live at [`deploy/umbrel/umbrel-app.yml`](https://github.com/FAAS19/gathergate/blob/main/deploy/umbrel/umbrel-app.yml) and [`deploy/umbrel/docker-compose.yml`](https://github.com/FAAS19/gathergate/blob/main/deploy/umbrel/docker-compose.yml):
