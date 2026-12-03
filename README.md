@@ -12,7 +12,7 @@ Self-hosted, open-source alternative to Content Snare and FileInvite. Collect cl
 
 <p>
   <a href="https://github.com/FAAS19/gathergate/actions/workflows/ci.yml"><img src="https://github.com/FAAS19/gathergate/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v1.2.0-007ec6?style=flat" alt="Release v1.2.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v1.3.0-007ec6?style=flat" alt="Release v1.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-dfb317?style=flat" alt="MIT Licence" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/telemetry-zero-2ea043?style=flat" alt="Zero telemetry" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.13-339933?style=flat&logo=nodedotjs&logoColor=white" alt="Node >= 22.13" /></a>
@@ -77,7 +77,7 @@ npx gathergate setup --client claude-desktop --url http://127.0.0.1:3080  # Gene
 GATHERGATE_API_KEY=gg_live_... npx gathergate mcp               # Built-in stdio-to-HTTP MCP bridge
 ```
 
-Or deploy on persistent container hosts with 1-click templates: [Render Blueprint](https://render.com/deploy?repo=https://github.com/FAAS19/gathergate) ([`render.yaml`](render.yaml)), [Dokploy Official Template](https://github.com/Dokploy/templates/pull/1413) ([`deploy/dokploy`](deploy/dokploy/docker-compose.yml)), [Coolify](deploy/coolify/docker-compose.yml), [Railway](deploy/railway/railway.json), [Umbrel](deploy/umbrel/umbrel-app.yml), [CasaOS](deploy/casaos/docker-compose.yml), and [Fly.io](deploy/fly/fly.toml) (see the [1-Click Self-Hosted Deploy Guide](https://gathergate.app/docs/deployment/one-click-templates/)).
+Or deploy on persistent container hosts with 1-click templates: [Render Blueprint](https://render.com/deploy?repo=https://github.com/FAAS19/gathergate) ([`render.yaml`](render.yaml)), [Railway 1-Click Template](https://railway.com/deploy/gathergate) ([`deploy/railway`](deploy/railway/railway.json)), [Dokploy Official Template](https://github.com/Dokploy/templates/pull/1413) ([`deploy/dokploy`](deploy/dokploy/docker-compose.yml)), [Coolify](deploy/coolify/docker-compose.yml), [Umbrel](deploy/umbrel/umbrel-app.yml), [CasaOS](deploy/casaos/docker-compose.yml), and [Fly.io](deploy/fly/fly.toml) (see the [1-Click Self-Hosted Deploy Guide](https://gathergate.app/docs/deployment/one-click-templates/)).
 
 When `MASTER_KEY` is unset, GatherGate generates a 32-byte key at `DATA_DIR/.master.key` and displays a banner until you move `MASTER_KEY` into your environment (see [`.env.example`](.env.example)). Open `http://127.0.0.1:3080` to initialise your workspace.
 

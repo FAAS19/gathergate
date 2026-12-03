@@ -46,9 +46,9 @@ function loadServerVersion(): string {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const pkgPath = path.resolve(here, "..", "..", "package.json");
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
-    return pkg.version || "1.2.0";
+    return pkg.version || "1.3.0";
   } catch {
-    return "1.2.0";
+    return "1.3.0";
   }
 }
 
