@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-03
+
+### Added
+- **Ephemeral MCP `--demo` Sandbox & Glama Packaging (#70):** Added zero-config `npx gathergate mcp --demo` ephemeral in-memory sandbox mode for instant AI agent inspection and trial runs, plus `glama.json` and the Glama MCP score badge in `README.md`.
+- **Structured MCP Tool Schemas & Sibling Routing (#72):** Added JSON `outputSchema`, full parameter descriptions, and sibling-tool routing guidance across all 7 metadata-only MCP tool definitions.
+- **Official Railway 1-Click Template:** Published the official Railway Marketplace template (`https://railway.com/deploy/gathergate`) backed by `ghcr.io/faas19/gathergate:latest`, a persistent `/data` volume, `/healthz` checks, and an auto-generated 64-character hex `MASTER_KEY`, and linked it in `README.md` and `docs/src/content/docs/deployment/one-click-templates.mdx`.
+
+### Changed
+- **Documentation & Registry Presentation (#66, #71):** Documented `v1.2.0` lifecycle controls, Official MCP Registry publishing, and the merged Dokploy template in docs, and switched `README.md` screenshots to standard Markdown with the CodeRabbit PR review badge for consistent registry rendering.
+- **Frontend & Build Tooling (#68, #69):** Updated `vite` (`8.4.0`), `vitest` (`5.1.2`), `@types/node` (`24.19.4`), and `@types/react` (`19.3.3`) across `/`, `/client`, and `/site`.
+
+### Fixed
+- **Colour Picker Accessibility (#69):** Updated `react-colorful` (`5.8.1` to `5.8.2`) to resolve the missing `aria-valuenow` attribute on the saturation control, accidental right/middle-click changes, and touch-then-mouse pointer handling.
+
+### Security
+- **Hono Security Patches (#67):** Updated `hono` to `4.13.23` (and raised the minimum range in `package.json` to `^4.13.23`) covering `GHSA-656w-x92q-369m`, `GHSA-586x-c76g-h528`, `GHSA-mhwf-w6q6-q58w`, and `4.13.22` hardening.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
