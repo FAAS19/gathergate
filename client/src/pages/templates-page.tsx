@@ -77,8 +77,14 @@ const FILE_GROUP_OPTIONS = [
   { key: "document", label: "DOCX / TXT" },
 ];
 
+let uidCounter = 0;
+
 function makeUid() {
-  return `itm_${Math.random().toString(36).slice(2, 10)}`;
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `itm_${crypto.randomUUID().slice(0, 8)}`;
+  }
+  uidCounter += 1;
+  return `itm_${Date.now().toString(36)}_${uidCounter}`;
 }
 
 function SortableBuilderItem({

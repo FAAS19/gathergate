@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gathergate
 category: files
 name: GatherGate
-version: "1.3.0"
+version: "1.4.0"
 tagline: Self-hosted magic-link client document checklist and encrypted intake vault
 description: >-
   GatherGate is an open-source, self-hosted client document collection portal,
@@ -24,9 +24,9 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  v1.3.0 adds zero-config ephemeral MCP --demo sandbox mode, structured JSON
-  outputSchema and sibling routing across all 7 metadata-only MCP tools, an
-  official Railway 1-Click Template, Hono 4.13.23 security patches, and colour
-  picker accessibility fixes.
+  v1.4.0 adds operator triage notifications (instant email alerts, scheduled UTC
+  daily digest, and single-field Slack, Microsoft Teams, or Mattermost incoming
+  webhooks encrypted at rest and SSRF-validated) alongside security alert fixes
+  including cross-spawn 7.1.2 and CodeQL hardening.
 submitter: TensorForge
 submission: https://github.com/FAAS19/gathergate

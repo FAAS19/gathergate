@@ -1452,19 +1452,26 @@ const uploadedBlobData = new Map<string, { type: string; b64: string }>();
 function persistDemoState(): void {
   if (typeof window === "undefined" || !window.localStorage) return;
   try {
+    // Keep simulated credentials (webhookSecret, chatWebhookUrl) strictly in memory, never in localStorage.
+    const safeNotifications = {
+      emailMode: state.notifications.emailMode,
+      emailTo: state.notifications.emailTo,
+      digestHourUtc: state.notifications.digestHourUtc,
+      events: state.notifications.events,
+      lastDigestSentAt: state.notifications.lastDigestSentAt,
+      pendingDigestCount: state.notifications.pendingDigestCount,
+    };
     const payload = {
       seq: state.seq,
       loggedIn: state.loggedIn,
       user: state.user,
       workspace: state.workspace,
       logoDataUrl: state.logoDataUrl,
-      webhookSecret: state.webhookSecret,
       email: state.email,
-      notifications: state.notifications,
+      notifications: safeNotifications,
       templates: state.templates,
       requests: state.requests,
       outbox: state.outbox,
-      apiKeys: state.apiKeys,
       webhookDeliveries: state.webhookDeliveries,
       otpVerifiedRequestIds: [...state.otpVerifiedRequestIds],
       uploadedBlobs: [...uploadedBlobData.entries()],

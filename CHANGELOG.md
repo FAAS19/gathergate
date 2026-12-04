@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-04
+
+### Added
+- **Operator Triage Notifications (#28, #74):** Added configurable **Off**, **Instant alert**, and **Daily digest** (scheduled UTC hour, draining >200 queued events cleanly within a slot and skipping quiet days without early sends) operator triage emails alongside a single-field **Slack**, **Microsoft Teams** (Workflows Adaptive Cards and legacy MessageCards), and **Mattermost** incoming webhook URL for `request.in_review`, `item.marked_na`, and `request.overdue` events.
+- **SQLite Migration `007_operator_triage_notifications` & Settings UI (#74):** Added append-only workspace notification columns and the `operator_notifications` digest queue table (automatically pruned on settings changes and shredded during request purge/manual shred), session-only `PUT /api/settings/notifications` and rate-limited `POST /api/settings/notifications/test`, detached background delivery drained on graceful shutdown, **Settings > Notifications** (Light and Dark WCAG 2.2 AA), interactive browser demo parity, and documentation in `docs/`.
+
+### Security
+- **Dependabot & CodeQL Alert Remediation:** Updated `cross-spawn` in `client/package-lock.json` to `7.1.2` (`GHSA-ghv9-86vm-4v8m`), replaced `Math.random()` template builder item UIDs with `crypto.randomUUID()`, hardened the prerender inline `<script>` closing-tag CSP verifier regex, removed simulated credential persistence from browser demo `localStorage`, and replaced URL substring checks in `tests/security.test.ts` with structured JSON assertions.
+
 ## [1.3.0] - 2026-12-03
 
 ### Added

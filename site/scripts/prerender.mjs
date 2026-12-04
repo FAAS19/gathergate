@@ -120,7 +120,7 @@ try {
   if (!scriptSrcMatch) {
     throw new Error("Missing /* Content-Security-Policy script-src directive in site/public/_headers");
   }
-  const inlineScripts = [...html.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi)].filter(
+  const inlineScripts = [...html.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script\b[^>]*>/gi)].filter(
     (m) => !/\bsrc\s*=/i.test(m[1] ?? "") && m[2].length > 0
   );
   for (const [, , scriptBody] of inlineScripts) {

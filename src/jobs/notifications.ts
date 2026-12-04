@@ -396,7 +396,7 @@ async function postChatWebhook(params: {
 
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    "user-agent": "GatherGate/1.3 (TensorForge; contact@tensorforge.dev)",
+    "user-agent": "GatherGate/1.4 (TensorForge; contact@tensorforge.dev)",
   };
 
   try {

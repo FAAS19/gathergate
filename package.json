@@ -1,6 +1,6 @@
 {
   "name": "gathergate",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "mcpName": "app.gathergate/gathergate",
   "homepage": "https://gathergate.app",
   "description": "Self-hosted magic-link client document checklist, deterministic validator, and auto-chaser.",
