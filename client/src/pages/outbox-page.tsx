@@ -90,7 +90,7 @@ export function OutboxPage({
           <div>
             <h1 className="text-xl font-semibold tracking-[-0.02em]">Local Email Outbox</h1>
             <p className="mt-0.5 text-sm text-muted-foreground">
-              Preview client invites, 6-digit verification codes, revision notices and scheduled reminders captured locally.
+              Preview client invites, 6-digit verification codes, revision notices, operator triage alerts and scheduled reminders captured locally.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

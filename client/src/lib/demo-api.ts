@@ -5,11 +5,14 @@ import {
   type ApiKeyScope,
   type AuditEventDto,
   type BrandingDto,
+  type ChatWebhookProvider,
   type ClientPortalResponse,
   type ClientRequestBriefDto,
   type ClientSummaryDto,
   type EmailSettingsDto,
   type ItemKind,
+  type NotificationEmailMode,
+  type NotificationSettingsDto,
   type OutboxEmailDto,
   type RequestDetailResponse,
   type RequestItemDto,
@@ -19,6 +22,7 @@ import {
   type SettingsResponse,
   type TemplateDto,
   type TemplateItemSpec,
+  type TriageEventType,
   type UploadDto,
   type WebhookDeliveryDto,
   type WorkspaceDto,
@@ -103,6 +107,15 @@ interface DemoState {
   logoDataUrl: string | null;
   webhookSecret: string;
   email: EmailSettingsDto;
+  notifications: {
+    emailMode: NotificationEmailMode;
+    emailTo: string;
+    digestHourUtc: number;
+    events: TriageEventType[];
+    chatWebhookUrl: string;
+    lastDigestSentAt: string | null;
+    pendingDigestCount: number;
+  };
   templates: TemplateDto[];
   requests: DemoRequestRecord[];
   outbox: OutboxEmailDto[];
@@ -1400,6 +1413,15 @@ function createInitialState(): DemoState {
       smtp: { host: "", port: 587, secure: false, user: "", hasPass: false },
       resend: { hasApiKey: false },
     },
+    notifications: {
+      emailMode: "off",
+      emailTo: "",
+      digestHourUtc: 8,
+      events: ["request.in_review", "item.marked_na", "request.overdue"],
+      chatWebhookUrl: "",
+      lastDigestSentAt: null,
+      pendingDigestCount: 0,
+    },
     templates,
     requests,
     outbox,
@@ -1438,6 +1460,7 @@ function persistDemoState(): void {
       logoDataUrl: state.logoDataUrl,
       webhookSecret: state.webhookSecret,
       email: state.email,
+      notifications: state.notifications,
       templates: state.templates,
       requests: state.requests,
       outbox: state.outbox,
@@ -1483,6 +1506,15 @@ function loadDemoState(): DemoState {
       logoDataUrl: saved.logoDataUrl !== undefined ? restoredLogo : fresh.logoDataUrl,
       webhookSecret: typeof saved.webhookSecret === "string" ? saved.webhookSecret : fresh.webhookSecret,
       email: saved.email ?? fresh.email,
+      notifications: saved.notifications
+        ? {
+            ...fresh.notifications,
+            ...saved.notifications,
+            events: Array.isArray(saved.notifications.events)
+              ? saved.notifications.events
+              : fresh.notifications.events,
+          }
+        : fresh.notifications,
       templates: saved.templates,
       requests: saved.requests,
       outbox: Array.isArray(saved.outbox) ? saved.outbox : fresh.outbox,
@@ -1814,6 +1846,107 @@ function buildSessionResponse(): SessionResponse {
   };
 }
 
+function detectDemoChatProvider(rawUrl: string): ChatWebhookProvider {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host.endsWith(".slack.com") || host.endsWith(".slack-gov.com")) return "slack";
+    if (
+      host.endsWith(".webhook.office.com") ||
+      host.endsWith(".logic.azure.com") ||
+      host.endsWith(".powerplatform.com")
+    ) {
+      return "teams";
+    }
+    if (parsed.pathname.toLowerCase().includes("/hooks/")) return "mattermost";
+    return "generic";
+  } catch {
+    return "generic";
+  }
+}
+
+function maskDemoChatUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    const first = segments[0]?.toLowerCase() ?? "";
+    const isSafeStaticPrefix =
+      ((host === "hooks.slack.com" || host === "hooks.slack-gov.com") &&
+        first === "services" &&
+        segments.length > 1) ||
+      (first === "hooks" && segments.length > 1);
+    const prefix = isSafeStaticPrefix ? `/${segments[0]}/...` : "/...";
+    return `${parsed.origin}${prefix}`;
+  } catch {
+    return "";
+  }
+}
+
+function buildDemoNotificationsDto(): NotificationSettingsDto {
+  const n = state.notifications;
+  const hasChat = Boolean(n.chatWebhookUrl);
+  return {
+    emailMode: n.emailMode,
+    emailTo: n.emailTo,
+    resolvedEmailTo: n.emailTo || state.user.email,
+    digestHourUtc: n.digestHourUtc,
+    events: [...n.events],
+    hasChatWebhook: hasChat,
+    chatWebhookMaskedUrl: hasChat ? maskDemoChatUrl(n.chatWebhookUrl) : "",
+    chatWebhookProvider: hasChat ? detectDemoChatProvider(n.chatWebhookUrl) : null,
+    lastDigestSentAt: n.lastDigestSentAt,
+    pendingDigestCount: n.pendingDigestCount,
+  };
+}
+
+function emitDemoOperatorTriage(
+  req: DemoRequestRecord,
+  event: TriageEventType,
+  item?: DemoItemRecord
+): void {
+  const n = state.notifications;
+  if (!n.events.includes(event)) return;
+  if (n.emailMode === "daily_digest" && !req.is_demo) {
+    n.pendingDigestCount += 1;
+    return;
+  }
+  if (n.emailMode !== "instant") return;
+  const recipient = n.emailTo || state.user.email;
+  const subject =
+    event === "request.in_review"
+      ? `Ready for review: ${req.title} (${req.client_name})`
+      : event === "item.marked_na"
+        ? `Item marked N/A: ${item?.label || "Checklist item"} (${req.client_name})`
+        : `Overdue checklist: ${req.title} (${req.client_name})`;
+  const heading =
+    event === "request.in_review"
+      ? "Checklist ready for review"
+      : event === "item.marked_na"
+        ? "Item marked Not applicable"
+        : "Checklist passed due date";
+  const summary =
+    event === "request.in_review"
+      ? `${req.client_name} submitted all required items for "${req.title}".`
+      : event === "item.marked_na"
+        ? `${req.client_name} marked "${item?.label || "Checklist item"}" as Not applicable on "${req.title}".`
+        : `"${req.title}" for ${req.client_name} passed its due date.`;
+  addOutboxEmail({
+    requestId: req.id,
+    recipient,
+    subject,
+    textBody: `${summary}\n\nOpen GatherGate to review.`,
+    htmlBody: renderEmailHtml({
+      brandName: state.workspace.name,
+      accentColor: state.workspace.brand_color || "#0F5243",
+      heading,
+      bodyHtml: `<p>${escapeHtml(summary)}</p>`,
+    }),
+    kind: "triage",
+    isDemo: req.is_demo,
+  });
+}
+
 function buildSettingsResponse(): SettingsResponse {
   return {
     webhookUrl: state.workspace.webhook_url || "",
@@ -1830,6 +1963,7 @@ function buildSettingsResponse(): SettingsResponse {
       smtp: { ...state.email.smtp },
       resend: { ...state.email.resend },
     },
+    notifications: buildDemoNotificationsDto(),
     readiness: {
       masterKeyConfigured: true,
       masterKeySource: "env",
@@ -2040,6 +2174,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       const body = parseJsonBody<{ checked?: boolean | string }>(init);
       const checked = body.checked === true || body.checked === "1" || body.checked === "true";
       if (!checked) throw new ApiError("Please confirm the declaration checkbox.", 400);
+      const prevStatus = req.status;
       item.rawValue = "confirmed";
       item.status = "submitted";
       item.review_note = null;
@@ -2047,6 +2182,9 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       item.updated_at = nowIso;
       recomputeRequestStatus(req, nowIso);
       logAudit(req, "client", "item.submitted", { itemId: item.id, kind: "checkbox" });
+      if (prevStatus !== "in_review" && req.status === "in_review") {
+        emitDemoOperatorTriage(req, "request.in_review");
+      }
       return {
         ok: true,
         requestStatus: req.status,
@@ -2065,6 +2203,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       if (!check.valid || !check.normalised) {
         throw new ApiError(check.error || "Invalid value", 400);
       }
+      const prevStatus = req.status;
       item.rawValue = check.normalised;
       item.status = "submitted";
       item.review_note = null;
@@ -2076,6 +2215,9 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
         kind: item.kind,
         validator: item.validator,
       });
+      if (prevStatus !== "in_review" && req.status === "in_review") {
+        emitDemoOperatorTriage(req, "request.in_review");
+      }
       const isSensitiveMasked = SENSITIVE_VALIDATORS.has(item.validator);
       return {
         ok: true,
@@ -2117,6 +2259,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     }
 
     const nowIso = new Date().toISOString();
+    const prevStatus = req.status;
     const wasNa = item.client_na;
     item.client_note = note || null;
     item.updated_at = nowIso;
@@ -2132,6 +2275,12 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     }
     recomputeRequestStatus(req, nowIso);
     logAudit(req, "client", notApplicable ? "item.marked_na" : "item.note_saved", { itemId: item.id });
+    if (notApplicable) {
+      if (!wasNa) emitDemoOperatorTriage(req, "item.marked_na", item);
+      if (prevStatus !== "in_review" && req.status === "in_review") {
+        emitDemoOperatorTriage(req, "request.in_review");
+      }
+    }
     return {
       ok: true,
       requestStatus: req.status,
@@ -3118,6 +3267,106 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     return { ok: true, backend: state.email.backend, to } as T;
   }
 
+  if (method === "PUT" && pathname === "/api/settings/notifications") {
+    const body = parseJsonBody<{
+      emailMode?: unknown;
+      emailTo?: unknown;
+      digestHourUtc?: unknown;
+      events?: unknown;
+      chatWebhookUrl?: unknown;
+      clearChatWebhook?: unknown;
+    }>(init);
+    const emailMode = String(body.emailMode ?? state.notifications.emailMode);
+    if (emailMode !== "off" && emailMode !== "instant" && emailMode !== "daily_digest") {
+      throw new ApiError("Choose off, instant, or daily_digest for email notifications.", 400);
+    }
+    const emailTo =
+      body.emailTo !== undefined ? String(body.emailTo ?? "").trim().toLowerCase() : state.notifications.emailTo;
+    if (emailTo && !validateTextValue("email", emailTo).valid) {
+      throw new ApiError("Enter a valid notification recipient email address.", 400);
+    }
+    let digestHourUtc = state.notifications.digestHourUtc;
+    if (body.digestHourUtc !== undefined && body.digestHourUtc !== null) {
+      const h = Number(body.digestHourUtc);
+      if (!Number.isInteger(h) || h < 0 || h > 23) {
+        throw new ApiError("Daily digest hour must be a whole UTC hour between 0 and 23.", 400);
+      }
+      digestHourUtc = h;
+    }
+    const allowed: TriageEventType[] = ["request.in_review", "item.marked_na", "request.overdue"];
+    let events = state.notifications.events;
+    if (body.events !== undefined) {
+      if (!Array.isArray(body.events)) {
+        throw new ApiError("Notification events must be a list of supported triage events.", 400);
+      }
+      const nextSet = new Set<TriageEventType>();
+      for (const entry of body.events) {
+        if (typeof entry !== "string" || !allowed.includes(entry as TriageEventType)) {
+          throw new ApiError(`Unsupported notification event "${String(entry)}".`, 400);
+        }
+        nextSet.add(entry as TriageEventType);
+      }
+      events = allowed.filter((e) => nextSet.has(e));
+    }
+    if (body.clearChatWebhook === true) {
+      state.notifications.chatWebhookUrl = "";
+    } else if (typeof body.chatWebhookUrl === "string" && body.chatWebhookUrl.trim()) {
+      const rawUrl = body.chatWebhookUrl.trim();
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+          throw new Error("invalid");
+        }
+      } catch {
+        throw new ApiError("Webhook URL must be valid http or https.", 400);
+      }
+      state.notifications.chatWebhookUrl = rawUrl;
+    }
+    state.notifications.emailMode = emailMode as NotificationEmailMode;
+    state.notifications.emailTo = emailTo;
+    state.notifications.digestHourUtc = digestHourUtc;
+    state.notifications.events = events;
+    if (emailMode !== "daily_digest") {
+      state.notifications.pendingDigestCount = 0;
+    }
+    return { ok: true, notifications: buildDemoNotificationsDto() } as T;
+  }
+
+  if (method === "POST" && pathname === "/api/settings/notifications/test") {
+    const body = parseJsonBody<{ channel?: unknown }>(init);
+    const channel = body.channel === "email" || body.channel === "chat" ? body.channel : null;
+    if (!channel) {
+      throw new ApiError("Choose 'email' or 'chat' to send a test notification.", 400);
+    }
+    if (channel === "email") {
+      const to = state.notifications.emailTo || state.user.email;
+      addOutboxEmail({
+        requestId: null,
+        recipient: to,
+        subject: `${state.workspace.name}: Operator triage alerts connected`,
+        textBody: `This is a test operator triage notification from ${state.workspace.name}.`,
+        htmlBody: renderEmailHtml({
+          brandName: state.workspace.name,
+          accentColor: state.workspace.brand_color || "#0F5243",
+          heading: "Operator triage alerts connected",
+          bodyHtml: `<p>This is a test operator alert for <strong>${escapeHtml(state.workspace.name)}</strong>.</p>`,
+        }),
+        kind: "triage",
+        isDemo: false,
+      });
+      return { ok: true, channel: "email", backend: state.email.backend, to } as T;
+    }
+    if (!state.notifications.chatWebhookUrl) {
+      throw new ApiError("Save a Slack, Microsoft Teams, or Mattermost webhook URL first.", 400);
+    }
+    return {
+      ok: true,
+      channel: "chat",
+      status: 200,
+      provider: detectDemoChatProvider(state.notifications.chatWebhookUrl),
+    } as T;
+  }
+
   if (method === "PUT" && pathname === "/api/account") {
     const body = parseJsonBody<{ workspaceName?: string; displayName?: string; email?: string }>(init);
     if (body.workspaceName !== undefined) {
@@ -3290,12 +3539,16 @@ export async function demoApiUpload<T>(url: string, formData: FormData): Promise
     savedUploads.push({ ...uploadRow });
   }
 
+  const prevStatus = req.status;
   item.status = "submitted";
   item.review_note = null;
   item.client_na = false;
   item.updated_at = nowIso;
   recomputeRequestStatus(req, nowIso);
   logAudit(req, "client", "item.files_uploaded", { itemId: item.id, count: rawFiles.length });
+  if (prevStatus !== "in_review" && req.status === "in_review") {
+    emitDemoOperatorTriage(req, "request.in_review");
+  }
   persistDemoState();
 
   return {

@@ -1,4 +1,5 @@
 import dns from "node:dns";
+import https from "node:https";
 import net from "node:net";
 
 function parseIpv4Parts(ip: string): [number, number, number, number] | null {
@@ -262,4 +263,57 @@ export async function validateWebhookEndpointRuntime(
 ): Promise<string | null> {
   const res = await resolveWebhookEndpointRuntime(rawUrl, multiTenant, options);
   return res.ok ? null : res.error;
+}
+
+/**
+ * Pins the HTTPS socket strictly to the pre-validated public IP address list while preserving
+ * the original hostname for TLS SNI (when DNS name), certificate checks, and the HTTP Host header.
+ * Raw node:https never follows redirects.
+ */
+export function postPinnedHttps(params: {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  resolvedAddresses: Array<{ address: string; family: 4 | 6 }>;
+  timeoutMs: number;
+}): Promise<{ ok: boolean; status: number }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(params.url);
+    const unbracketedHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    const isIpLiteral = net.isIP(unbracketedHost) !== 0;
+    const bodyBuf = Buffer.from(params.body, "utf8");
+    const first = params.resolvedAddresses[0];
+    const req = https.request(
+      {
+        protocol: "https:",
+        hostname: unbracketedHost,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "POST",
+        agent: false,
+        ...(isIpLiteral ? {} : { servername: unbracketedHost }),
+        headers: {
+          ...params.headers,
+          host: parsed.host,
+          "content-length": String(bodyBuf.byteLength),
+        },
+        lookup: ((_host: string, opts: unknown, cb: (...args: unknown[]) => void) => {
+          if (opts && typeof opts === "object" && "all" in opts && (opts as { all?: boolean }).all) {
+            cb(null, params.resolvedAddresses);
+          } else {
+            cb(null, first.address, first.family);
+          }
+        }) as unknown as import("node:net").LookupFunction,
+        signal: AbortSignal.timeout(params.timeoutMs),
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        res.on("error", () => {});
+        res.destroy();
+        resolve({ ok: status >= 200 && status < 300, status });
+      }
+    );
+    req.on("error", reject);
+    req.end(bodyBuf);
+  });
 }

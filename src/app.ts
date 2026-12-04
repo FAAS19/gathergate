@@ -39,6 +39,7 @@ import {
   emailBrand,
   inviteEmail,
   isHexColor,
+  operatorTriageTestEmail,
   otpEmail,
   reminderEmail,
   revisionEmail,
@@ -46,6 +47,17 @@ import {
   type RenderedEmail,
 } from "./emails/templates.js";
 import { seedDemoWorkspace } from "./jobs/demo.js";
+import {
+  dispatchOperatorTriageEvent,
+  enqueueOperatorDigestNotification,
+  normalizeNotificationEmailMode,
+  normalizeTriageEvents,
+  sendTestOperatorChatNotification,
+  summarizeWorkspaceNotifications,
+  TRIAGE_NOTIFICATION_EVENTS,
+  type NotificationEmailMode,
+  type TriageEventType,
+} from "./jobs/notifications.js";
 import { handleMcpJsonRpc } from "./mcp/server.js";
 import {
   attemptWebhookDelivery,
@@ -439,6 +451,13 @@ export function createApp(deps: GatherGateAppDeps) {
   });
 
   const inFlightReminders = new Set<string>();
+  const inFlightNotifications = new Set<Promise<void>>();
+
+  async function waitForPendingNotifications(): Promise<void> {
+    while (inFlightNotifications.size > 0) {
+      await Promise.allSettled([...inFlightNotifications]);
+    }
+  }
 
   // Same-site CSRF defense-in-depth on cookie-authenticated operator mutations.
   app.use("/api/*", async (c, next) => {
@@ -639,6 +658,66 @@ export function createApp(deps: GatherGateAppDeps) {
       console.error(`[GatherGate Webhook] failed to enqueue ${params.event}:`, err);
       return config.multiTenant ? "Completion webhook could not be queued." : detail;
     }
+  }
+
+  function emitOperatorTriageSafe(params: {
+    workspace: WorkspaceRow;
+    request: RequestRow;
+    event: TriageEventType;
+    item?: RequestItemRow;
+  }): void {
+    const enabledEvents = normalizeTriageEvents(params.workspace.notify_events_json);
+    if (!enabledEvents.includes(params.event)) return;
+
+    const nowIso = new Date(nowFn()).toISOString();
+    const emailMode = normalizeNotificationEmailMode(params.workspace.notify_email_mode);
+    const hasChatWebhook = Boolean(params.workspace.notify_chat_webhook_encrypted?.trim());
+
+    // Persist daily digest queue entries synchronously so they are immediately durable before returning.
+    if (emailMode === "daily_digest" && params.request.is_demo === 0) {
+      try {
+        enqueueOperatorDigestNotification({
+          store,
+          workspace: params.workspace,
+          request: params.request,
+          event: params.event,
+          item: params.item,
+          nowIso,
+        });
+      } catch (err) {
+        console.error(`[GatherGate Notify] failed to enqueue ${params.event}:`, err);
+      }
+    }
+
+    // Detach external SMTP/Resend/chat webhook I/O so client portal writes never wait on operator endpoints,
+    // while tracking the promise so graceful shutdown drains in-flight dispatches cleanly.
+    if (emailMode !== "instant" && !hasChatWebhook) return;
+
+    const task = dispatchOperatorTriageEvent({
+      store,
+      workspace: params.workspace,
+      request: params.request,
+      event: params.event,
+      item: params.item,
+      masterKey: config.masterKey,
+      baseUrl: config.baseUrl,
+      config,
+      email,
+      multiTenant: config.multiTenant,
+      saveToOutbox: config.emailBackend === "console",
+      fetchImpl: deps.fetchImpl,
+      lookupImpl: deps.lookupImpl,
+      nowIso,
+      skipDigestEnqueue: true,
+    })
+      .then(() => undefined)
+      .catch((err) => {
+        console.error(`[GatherGate Notify] failed to dispatch ${params.event}:`, err);
+      })
+      .finally(() => {
+        inFlightNotifications.delete(task);
+      });
+    inFlightNotifications.add(task);
   }
 
   function summarizeWorkspaceEmail(ws: WorkspaceRow) {
@@ -2204,6 +2283,12 @@ export function createApp(deps: GatherGateAppDeps) {
         workspaceName: auth.workspace.name,
       },
       email: emailSummary,
+      notifications: summarizeWorkspaceNotifications({
+        store,
+        workspace: auth.workspace,
+        fallbackEmail: auth.user.email,
+        masterKey: config.masterKey,
+      }),
       readiness: {
         masterKeyConfigured: Boolean(config.masterKey && config.masterKey.byteLength === 32),
         masterKeySource: config.masterKeySource,
@@ -2599,6 +2684,197 @@ export function createApp(deps: GatherGateAppDeps) {
             : "Email send failed";
       return c.json({ ok: false, error: detail }, 400);
     }
+  });
+
+  app.put("/api/settings/notifications", async (c) => {
+    const auth = requireSessionOnly(c);
+    if (auth.error) return auth.error;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      emailMode?: unknown;
+      emailTo?: unknown;
+      digestHourUtc?: unknown;
+      events?: unknown;
+      chatWebhookUrl?: unknown;
+      clearChatWebhook?: unknown;
+    };
+
+    const emailMode = String(body.emailMode ?? auth.workspace.notify_email_mode ?? "off");
+    if (emailMode !== "off" && emailMode !== "instant" && emailMode !== "daily_digest") {
+      return c.json({ error: "Choose off, instant, or daily_digest for email notifications." }, 400);
+    }
+
+    const rawEmailTo =
+      body.emailTo !== undefined ? String(body.emailTo ?? "").trim() : auth.workspace.notify_email_to || "";
+    if (rawEmailTo.length > 200 || (rawEmailTo && !isValidEmailAddress(rawEmailTo))) {
+      return c.json({ error: "Enter a valid notification recipient email address." }, 400);
+    }
+    const emailTo = rawEmailTo ? rawEmailTo.toLowerCase() : null;
+
+    let digestHourUtc = auth.workspace.notify_digest_hour_utc ?? 8;
+    if (body.digestHourUtc !== undefined && body.digestHourUtc !== null) {
+      const parsedHour =
+        typeof body.digestHourUtc === "number"
+          ? body.digestHourUtc
+          : typeof body.digestHourUtc === "string" && /^\d+$/.test(body.digestHourUtc.trim())
+            ? Number(body.digestHourUtc.trim())
+            : NaN;
+      if (!Number.isInteger(parsedHour) || parsedHour < 0 || parsedHour > 23) {
+        return c.json({ error: "Daily digest hour must be a whole UTC hour between 0 and 23." }, 400);
+      }
+      digestHourUtc = parsedHour;
+    }
+
+    const allowedEventSet = new Set<string>(TRIAGE_NOTIFICATION_EVENTS);
+    let events: TriageEventType[];
+    if (body.events !== undefined) {
+      if (!Array.isArray(body.events)) {
+        return c.json({ error: "Notification events must be a list of supported triage events." }, 400);
+      }
+      const seen = new Set<TriageEventType>();
+      for (const entry of body.events) {
+        if (typeof entry !== "string" || !allowedEventSet.has(entry)) {
+          return c.json({ error: `Unsupported notification event "${String(entry)}".` }, 400);
+        }
+        seen.add(entry as TriageEventType);
+      }
+      events = TRIAGE_NOTIFICATION_EVENTS.filter((ev) => seen.has(ev));
+    } else {
+      events = summarizeWorkspaceNotifications({
+        store,
+        workspace: auth.workspace,
+        fallbackEmail: auth.user.email,
+        masterKey: config.masterKey,
+      }).events;
+    }
+
+    let chatWebhookEncrypted: string | null | undefined;
+    if (body.clearChatWebhook === true) {
+      chatWebhookEncrypted = null;
+    } else if (typeof body.chatWebhookUrl === "string" && body.chatWebhookUrl.trim() !== "") {
+      const rawChatUrl = body.chatWebhookUrl.trim();
+      if (hasCrLf(rawChatUrl) || rawChatUrl.length > 2048) {
+        return c.json({ error: "Chat webhook URL is invalid or exceeds 2048 characters." }, 400);
+      }
+      const urlErr = validateWebhookEndpoint(rawChatUrl, config.multiTenant);
+      if (urlErr) return c.json({ error: urlErr }, 400);
+      chatWebhookEncrypted = encryptField(
+        config.masterKey,
+        rawChatUrl,
+        `${auth.workspace.id}:notify_chat`
+      );
+    }
+
+    store.updateWorkspaceNotifications(auth.workspace.id, {
+      emailMode: emailMode as NotificationEmailMode,
+      emailTo,
+      digestHourUtc,
+      eventsJson: JSON.stringify(events),
+      enabledEvents: events,
+      ...(chatWebhookEncrypted !== undefined ? { chatWebhookEncrypted } : {}),
+    });
+
+    const updated = store.getWorkspaceById(auth.workspace.id)!;
+    const summary = summarizeWorkspaceNotifications({
+      store,
+      workspace: updated,
+      fallbackEmail: auth.user.email,
+      masterKey: config.masterKey,
+    });
+    store.logAudit(auth.workspace.id, null, "operator", "settings.notifications_updated", {
+      actorEmail: auth.user.email,
+      emailMode: summary.emailMode,
+      hasCustomRecipient: Boolean(summary.emailTo),
+      digestHourUtc: summary.digestHourUtc,
+      events: summary.events,
+      hasChatWebhook: summary.hasChatWebhook,
+      chatWebhookProvider: summary.chatWebhookProvider,
+    });
+    return c.json({ ok: true, notifications: summary });
+  });
+
+  app.post("/api/settings/notifications/test", async (c) => {
+    const auth = requireSessionOnly(c);
+    if (auth.error) return auth.error;
+    const limited = enforceRateLimit(
+      c,
+      [{ bucket: "settingsTest", key: auth.workspace.id }],
+      "Too many notification test requests. Please wait and try again."
+    );
+    if (limited) return limited;
+
+    const body = (await c.req.json().catch(() => ({}))) as { channel?: unknown };
+    const channel = body.channel === "email" || body.channel === "chat" ? body.channel : null;
+    if (!channel) {
+      return c.json({ error: "Choose 'email' or 'chat' to send a test notification." }, 400);
+    }
+
+    if (channel === "email") {
+      const recipient =
+        auth.workspace.notify_email_to?.trim() ||
+        store.getPrimaryWorkspaceUserEmail(auth.workspace.id) ||
+        auth.user.email;
+      const resolved = resolveWorkspaceEmail(auth.workspace, config, config.masterKey);
+      if (resolved.backend === "smtp" && !resolved.smtp?.host) {
+        return c.json({ error: "Configure an SMTP host before sending a test email." }, 400);
+      }
+      if (resolved.backend === "smtp" && resolved.source === "workspace" && config.multiTenant) {
+        const dnsErr = await assertPublicHostname(resolved.smtp!.host, deps.lookupImpl);
+        if (dnsErr) {
+          return c.json(
+            { ok: false, error: "SMTP host must resolve to a public address in multi-tenant mode." },
+            400
+          );
+        }
+      }
+      if (resolved.backend === "resend" && !resolved.resendApiKey) {
+        return c.json({ error: "Configure a Resend API key before sending a test email." }, 400);
+      }
+      const msg = operatorTriageTestEmail({
+        brand: emailBrand(auth.workspace, config.baseUrl),
+        emailMode: auth.workspace.notify_email_mode,
+        dashboardUrl: `${config.baseUrl}/`,
+      });
+      try {
+        await sendEmailTracked({
+          workspace: auth.workspace,
+          workspaceId: auth.workspace.id,
+          requestId: null,
+          to: recipient,
+          message: msg,
+          kind: "triage",
+        });
+        return c.json({ ok: true, channel: "email", backend: resolved.backend, to: recipient });
+      } catch (err) {
+        const detail =
+          config.multiTenant && resolved.backend === "smtp"
+            ? "Email delivery failed. Check your SMTP host, port, credentials, and TLS settings."
+            : err instanceof Error
+              ? err.message
+              : "Email send failed";
+        return c.json({ ok: false, error: detail }, 400);
+      }
+    }
+
+    const result = await sendTestOperatorChatNotification({
+      workspace: auth.workspace,
+      masterKey: config.masterKey,
+      baseUrl: config.baseUrl,
+      multiTenant: config.multiTenant,
+      fetchImpl: deps.fetchImpl,
+      lookupImpl: deps.lookupImpl,
+    });
+    if (!result.ok) {
+      return c.json(
+        { ok: false, status: result.status, error: result.error || `HTTP ${result.status}` },
+        400
+      );
+    }
+    return c.json({
+      ok: true,
+      channel: "chat",
+      status: result.status ?? 200,
+      provider: result.provider ?? "generic",
+    });
   });
 
   app.put("/api/account", async (c) => {
@@ -3064,6 +3340,7 @@ export function createApp(deps: GatherGateAppDeps) {
       await emitWebhookSafe({ workspace, request: reqAfter, event: "item.submitted", item: updated });
       if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
         await emitWebhookSafe({ workspace, request: reqAfter, event: "request.in_review" });
+        emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
       }
       return c.json({
         ok: true,
@@ -3106,6 +3383,7 @@ export function createApp(deps: GatherGateAppDeps) {
       await emitWebhookSafe({ workspace, request: reqAfter, event: "item.submitted", item: updated });
       if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
         await emitWebhookSafe({ workspace, request: reqAfter, event: "request.in_review" });
+        emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
       }
       const isSensitiveMasked = SENSITIVE_VALIDATORS.has(item.validator);
       return c.json({
@@ -3285,6 +3563,7 @@ export function createApp(deps: GatherGateAppDeps) {
     await emitWebhookSafe({ workspace, request: reqAfter, event: "item.submitted", item: updatedFileItem });
     if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
       await emitWebhookSafe({ workspace, request: reqAfter, event: "request.in_review" });
+      emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
     }
     return c.json({
       ok: true,
@@ -3329,6 +3608,7 @@ export function createApp(deps: GatherGateAppDeps) {
       return c.json({ error: "Tell us briefly why this does not apply." }, 400);
     }
     const prevRequestStatus = request.status;
+    const wasAlreadyNa = item.client_na === 1;
     try {
       store.setClientNote(
         item.id,
@@ -3352,8 +3632,17 @@ export function createApp(deps: GatherGateAppDeps) {
       const ws = store.getWorkspaceById(request.workspace_id);
       if (ws) {
         await emitWebhookSafe({ workspace: ws, request: reqAfter, event: "item.submitted", item: updated });
+        if (!wasAlreadyNa) {
+          emitOperatorTriageSafe({
+            workspace: ws,
+            request: reqAfter,
+            event: "item.marked_na",
+            item: updated,
+          });
+        }
         if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
           await emitWebhookSafe({ workspace: ws, request: reqAfter, event: "request.in_review" });
+          emitOperatorTriageSafe({ workspace: ws, request: reqAfter, event: "request.in_review" });
         }
       }
     }
@@ -3553,5 +3842,5 @@ export function createApp(deps: GatherGateAppDeps) {
     });
   });
 
-  return { app, store, inFlightReminders };
+  return { app, store, inFlightReminders, waitForPendingNotifications };
 }

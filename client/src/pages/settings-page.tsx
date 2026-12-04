@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useSearchParams } from "react-router";
 import {
   ArrowClockwise,
+  Bell,
   CheckCircle,
   Copy,
   EnvelopeSimple,
@@ -20,6 +21,7 @@ import { ApiKeysSettings } from "@/components/api-keys-settings";
 import { AppShell } from "@/components/app-shell";
 import { BrandingSettings } from "@/components/branding-settings";
 import { EmailSettings } from "@/components/email-settings";
+import { NotificationsSettings } from "@/components/notifications-settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,7 +40,14 @@ import {
 } from "@/lib/api";
 import { cn, copyText } from "@/lib/utils";
 
-type SettingsSection = "branding" | "email" | "account" | "api-keys" | "webhooks" | "instance";
+type SettingsSection =
+  | "branding"
+  | "email"
+  | "notifications"
+  | "account"
+  | "api-keys"
+  | "webhooks"
+  | "instance";
 
 const SECTIONS: ReadonlyArray<{
   id: SettingsSection;
@@ -47,6 +56,7 @@ const SECTIONS: ReadonlyArray<{
 }> = [
   { id: "branding", label: "Branding", icon: Palette },
   { id: "email", label: "Email Delivery", icon: EnvelopeSimple },
+  { id: "notifications", label: "Notifications", icon: Bell },
   { id: "account", label: "Account & Security", icon: UserCircle },
   { id: "api-keys", label: "API Keys", icon: Key },
   { id: "webhooks", label: "Webhooks", icon: WebhooksLogo },
@@ -261,6 +271,16 @@ export function SettingsPage({
                 email={settings.email}
                 defaultRecipient={settings.account.email}
                 workspaceName={settings.account.workspaceName}
+                onSaved={async () => {
+                  await Promise.all([loadAll(), onSessionRefresh()]);
+                }}
+              />
+            )}
+
+            {activeSection === "notifications" && settings && (
+              <NotificationsSettings
+                notifications={settings.notifications}
+                defaultRecipient={settings.account.email}
                 onSaved={async () => {
                   await Promise.all([loadAll(), onSessionRefresh()]);
                 }}

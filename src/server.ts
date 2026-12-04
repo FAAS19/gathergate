@@ -5,6 +5,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./db/client.js";
 import { runReminderSweep } from "./jobs/chaser.js";
+import { runOperatorDigestSweep } from "./jobs/notifications.js";
 import { runExpirySweep, runPurgeSweep } from "./jobs/purge.js";
 import { runOverdueSweep, runWebhookRetrySweep } from "./jobs/webhook.js";
 
@@ -42,7 +43,12 @@ export function startServer(overrides?: StartServerOverrides): void {
   const storage = createStorageAdapter(config);
   const email = createEmailAdapter(config);
 
-  const { app, store, inFlightReminders } = createApp({ config, db, storage, email });
+  const { app, store, inFlightReminders, waitForPendingNotifications } = createApp({
+    config,
+    db,
+    storage,
+    email,
+  });
 
   const server = serve(
     {
@@ -87,6 +93,8 @@ export function startServer(overrides?: StartServerOverrides): void {
 
   let cronTimer: NodeJS.Timeout | undefined;
   let cronPromise: Promise<void> | null = null;
+  const inFlightDigests = new Set<string>();
+  const digestRetryAfterMs = new Map<string, number>();
   if (config.cronIntervalMinutes > 0) {
     const runJobs = () => {
       if (cronPromise) return;
@@ -94,35 +102,13 @@ export function startServer(overrides?: StartServerOverrides): void {
         let expired = { requestsExpired: 0 };
         let sent = 0;
         let overdue = 0;
+        let digests = 0;
         let purged = { requestsPurged: 0, filesDeleted: 0 };
         let webhooks = { processed: 0, delivered: 0, retrying: 0, deadLetter: 0 };
         try {
           expired = runExpirySweep({ store });
         } catch (err) {
           console.error("[GatherGate Cron] expiry sweep failed:", err);
-        }
-        try {
-          sent = await runReminderSweep({
-            store,
-            email,
-            baseUrl: config.baseUrl,
-            masterKey: config.masterKey,
-            config,
-            saveToOutbox: config.emailBackend === "console",
-            inFlightReminders,
-          });
-        } catch (err) {
-          console.error("[GatherGate Cron] reminder sweep failed:", err);
-        }
-        try {
-          overdue = await runOverdueSweep({
-            store,
-            masterKey: config.masterKey,
-            baseUrl: config.baseUrl,
-            multiTenant: config.multiTenant,
-          });
-        } catch (err) {
-          console.error("[GatherGate Cron] overdue sweep failed:", err);
         }
         try {
           purged = await runPurgeSweep({
@@ -144,15 +130,56 @@ export function startServer(overrides?: StartServerOverrides): void {
         } catch (err) {
           console.error("[GatherGate Cron] webhook retry sweep failed:", err);
         }
+        try {
+          sent = await runReminderSweep({
+            store,
+            email,
+            baseUrl: config.baseUrl,
+            masterKey: config.masterKey,
+            config,
+            saveToOutbox: config.emailBackend === "console",
+            inFlightReminders,
+          });
+        } catch (err) {
+          console.error("[GatherGate Cron] reminder sweep failed:", err);
+        }
+        try {
+          overdue = await runOverdueSweep({
+            store,
+            masterKey: config.masterKey,
+            baseUrl: config.baseUrl,
+            config,
+            email,
+            saveToOutbox: config.emailBackend === "console",
+            multiTenant: config.multiTenant,
+          });
+        } catch (err) {
+          console.error("[GatherGate Cron] overdue sweep failed:", err);
+        }
+        try {
+          digests = await runOperatorDigestSweep({
+            store,
+            email,
+            baseUrl: config.baseUrl,
+            masterKey: config.masterKey,
+            config,
+            saveToOutbox: config.emailBackend === "console",
+            inFlightDigests,
+            retryAfterMs: digestRetryAfterMs,
+          });
+        } catch (err) {
+          console.error("[GatherGate Cron] operator digest sweep failed:", err);
+        }
         if (
           expired.requestsExpired > 0 ||
           sent > 0 ||
           overdue > 0 ||
+          digests > 0 ||
           purged.requestsPurged > 0 ||
           webhooks.processed > 0
         ) {
           console.log(
-            `[GatherGate Cron] requests_expired=${expired.requestsExpired} reminders_sent=${sent} overdue=${overdue} requests_purged=${purged.requestsPurged} files_deleted=${purged.filesDeleted} webhook_retries=${webhooks.processed}`
+            `[GatherGate Cron] requests_expired=${expired.requestsExpired} reminders_sent=${sent} overdue=${overdue} digests_sent=${digests} requests_purged=${purged.requestsPurged} files_deleted=${purged.filesDeleted} webhook_retries=${webhooks.processed}`
           );
         }
       })().finally(() => {
@@ -199,6 +226,7 @@ export function startServer(overrides?: StartServerOverrides): void {
         if (cronPromise) {
           await cronPromise.catch(() => {});
         }
+        await waitForPendingNotifications().catch(() => {});
         clearTimeout(shutdownDeadline);
         try {
           db.close();

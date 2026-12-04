@@ -233,6 +233,26 @@ export interface EmailSettingsDto {
   };
 }
 
+export type TriageEventType = "request.in_review" | "item.marked_na" | "request.overdue";
+
+export type NotificationEmailMode = "off" | "instant" | "daily_digest";
+
+export type ChatWebhookProvider = "slack" | "teams" | "mattermost" | "generic";
+
+export interface NotificationSettingsDto {
+  emailMode: NotificationEmailMode;
+  emailTo: string;
+  resolvedEmailTo: string;
+  digestHourUtc: number;
+  events: TriageEventType[];
+  hasChatWebhook: boolean;
+  chatWebhookMaskedUrl: string;
+  chatWebhookProvider: ChatWebhookProvider | null;
+  chatWebhookError?: string;
+  lastDigestSentAt: string | null;
+  pendingDigestCount: number;
+}
+
 export type ApiKeyScope = "requests:read" | "requests:write" | "templates:read" | "mcp:read";
 
 export const API_KEY_SCOPE_OPTIONS: ReadonlyArray<{
@@ -307,6 +327,7 @@ export interface SettingsResponse {
     workspaceName: string;
   };
   email: EmailSettingsDto;
+  notifications: NotificationSettingsDto;
   readiness: {
     masterKeyConfigured: boolean;
     masterKeySource?: "env" | "file";

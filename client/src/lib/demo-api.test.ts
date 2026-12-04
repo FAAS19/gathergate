@@ -413,4 +413,51 @@ describe("demo-validators & demo-api", () => {
       })
     ).rejects.toMatchObject({ status: 400 });
   });
+
+  it("saves operator notification preferences, runs test alerts, and logs instant triage emails in Outbox", async () => {
+    const saved = await demoApiJson<{
+      ok: boolean;
+      notifications: {
+        emailMode: string;
+        emailTo: string;
+        hasChatWebhook: boolean;
+        chatWebhookProvider: string | null;
+        chatWebhookMaskedUrl: string;
+      };
+    }>("/api/settings/notifications", {
+      method: "PUT",
+      body: JSON.stringify({
+        emailMode: "instant",
+        emailTo: "triage@harbouradvisory.example.com.au",
+        events: ["request.in_review", "item.marked_na", "request.overdue"],
+        chatWebhookUrl: "https://hooks.slack.com/services/T0/B0/DEMO_SECRET_TOKEN",
+      }),
+    });
+    expect(saved.ok).toBe(true);
+    expect(saved.notifications.emailMode).toBe("instant");
+    expect(saved.notifications.hasChatWebhook).toBe(true);
+    expect(saved.notifications.chatWebhookProvider).toBe("slack");
+    expect(saved.notifications.chatWebhookMaskedUrl).toBe("https://hooks.slack.com/services/...");
+
+    const chatTest = await demoApiJson<{ ok: boolean; provider: string }>(
+      "/api/settings/notifications/test",
+      {
+        method: "POST",
+        body: JSON.stringify({ channel: "chat" }),
+      }
+    );
+    expect(chatTest).toMatchObject({ ok: true, provider: "slack" });
+
+    // Marking an optional item N/A triggers an instant operator triage email in Local Outbox
+    const basPortal = await demoApiJson<ClientPortalResponse>("/api/client/demo-bas");
+    const invoiceItem = basPortal.items!.find((i) => i.config.slug === "supplier-invoices")!;
+    await demoApiJson(`/api/client/demo-bas/items/${invoiceItem.id}/note`, {
+      method: "PUT",
+      body: JSON.stringify({ notApplicable: true, note: "No invoices over $82.50 this quarter" }),
+    });
+    const outbox = await demoApiJson<{ emails: OutboxEmailDto[] }>("/api/outbox");
+    expect(outbox.emails[0].kind).toBe("triage");
+    expect(outbox.emails[0].recipient).toBe("triage@harbouradvisory.example.com.au");
+    expect(outbox.emails[0].subject).toContain("Item marked N/A");
+  });
 });
