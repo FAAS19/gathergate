@@ -49,6 +49,9 @@ import {
 import { seedDemoWorkspace } from "./jobs/demo.js";
 import {
   dispatchOperatorTriageEvent,
+  enqueueOperatorDigestNotification,
+  normalizeNotificationEmailMode,
+  normalizeTriageEvents,
   sendTestOperatorChatNotification,
   summarizeWorkspaceNotifications,
   TRIAGE_NOTIFICATION_EVENTS,
@@ -448,6 +451,13 @@ export function createApp(deps: GatherGateAppDeps) {
   });
 
   const inFlightReminders = new Set<string>();
+  const inFlightNotifications = new Set<Promise<void>>();
+
+  async function waitForPendingNotifications(): Promise<void> {
+    while (inFlightNotifications.size > 0) {
+      await Promise.allSettled([...inFlightNotifications]);
+    }
+  }
 
   // Same-site CSRF defense-in-depth on cookie-authenticated operator mutations.
   app.use("/api/*", async (c, next) => {
@@ -650,32 +660,64 @@ export function createApp(deps: GatherGateAppDeps) {
     }
   }
 
-  async function emitOperatorTriageSafe(params: {
+  function emitOperatorTriageSafe(params: {
     workspace: WorkspaceRow;
     request: RequestRow;
     event: TriageEventType;
     item?: RequestItemRow;
-  }): Promise<void> {
-    try {
-      await dispatchOperatorTriageEvent({
-        store,
-        workspace: params.workspace,
-        request: params.request,
-        event: params.event,
-        item: params.item,
-        masterKey: config.masterKey,
-        baseUrl: config.baseUrl,
-        config,
-        email,
-        multiTenant: config.multiTenant,
-        saveToOutbox: config.emailBackend === "console",
-        fetchImpl: deps.fetchImpl,
-        lookupImpl: deps.lookupImpl,
-        nowIso: new Date(nowFn()).toISOString(),
-      });
-    } catch (err) {
-      console.error(`[GatherGate Notify] failed to dispatch ${params.event}:`, err);
+  }): void {
+    const enabledEvents = normalizeTriageEvents(params.workspace.notify_events_json);
+    if (!enabledEvents.includes(params.event)) return;
+
+    const nowIso = new Date(nowFn()).toISOString();
+    const emailMode = normalizeNotificationEmailMode(params.workspace.notify_email_mode);
+    const hasChatWebhook = Boolean(params.workspace.notify_chat_webhook_encrypted?.trim());
+
+    // Persist daily digest queue entries synchronously so they are immediately durable before returning.
+    if (emailMode === "daily_digest" && params.request.is_demo === 0) {
+      try {
+        enqueueOperatorDigestNotification({
+          store,
+          workspace: params.workspace,
+          request: params.request,
+          event: params.event,
+          item: params.item,
+          nowIso,
+        });
+      } catch (err) {
+        console.error(`[GatherGate Notify] failed to enqueue ${params.event}:`, err);
+      }
     }
+
+    // Detach external SMTP/Resend/chat webhook I/O so client portal writes never wait on operator endpoints,
+    // while tracking the promise so graceful shutdown drains in-flight dispatches cleanly.
+    if (emailMode !== "instant" && !hasChatWebhook) return;
+
+    const task = dispatchOperatorTriageEvent({
+      store,
+      workspace: params.workspace,
+      request: params.request,
+      event: params.event,
+      item: params.item,
+      masterKey: config.masterKey,
+      baseUrl: config.baseUrl,
+      config,
+      email,
+      multiTenant: config.multiTenant,
+      saveToOutbox: config.emailBackend === "console",
+      fetchImpl: deps.fetchImpl,
+      lookupImpl: deps.lookupImpl,
+      nowIso,
+      skipDigestEnqueue: true,
+    })
+      .then(() => undefined)
+      .catch((err) => {
+        console.error(`[GatherGate Notify] failed to dispatch ${params.event}:`, err);
+      })
+      .finally(() => {
+        inFlightNotifications.delete(task);
+      });
+    inFlightNotifications.add(task);
   }
 
   function summarizeWorkspaceEmail(ws: WorkspaceRow) {
@@ -2727,6 +2769,7 @@ export function createApp(deps: GatherGateAppDeps) {
       emailTo,
       digestHourUtc,
       eventsJson: JSON.stringify(events),
+      enabledEvents: events,
       ...(chatWebhookEncrypted !== undefined ? { chatWebhookEncrypted } : {}),
     });
 
@@ -3297,7 +3340,7 @@ export function createApp(deps: GatherGateAppDeps) {
       await emitWebhookSafe({ workspace, request: reqAfter, event: "item.submitted", item: updated });
       if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
         await emitWebhookSafe({ workspace, request: reqAfter, event: "request.in_review" });
-        await emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
+        emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
       }
       return c.json({
         ok: true,
@@ -3340,7 +3383,7 @@ export function createApp(deps: GatherGateAppDeps) {
       await emitWebhookSafe({ workspace, request: reqAfter, event: "item.submitted", item: updated });
       if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
         await emitWebhookSafe({ workspace, request: reqAfter, event: "request.in_review" });
-        await emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
+        emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
       }
       const isSensitiveMasked = SENSITIVE_VALIDATORS.has(item.validator);
       return c.json({
@@ -3520,7 +3563,7 @@ export function createApp(deps: GatherGateAppDeps) {
     await emitWebhookSafe({ workspace, request: reqAfter, event: "item.submitted", item: updatedFileItem });
     if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
       await emitWebhookSafe({ workspace, request: reqAfter, event: "request.in_review" });
-      await emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
+      emitOperatorTriageSafe({ workspace, request: reqAfter, event: "request.in_review" });
     }
     return c.json({
       ok: true,
@@ -3590,7 +3633,7 @@ export function createApp(deps: GatherGateAppDeps) {
       if (ws) {
         await emitWebhookSafe({ workspace: ws, request: reqAfter, event: "item.submitted", item: updated });
         if (!wasAlreadyNa) {
-          await emitOperatorTriageSafe({
+          emitOperatorTriageSafe({
             workspace: ws,
             request: reqAfter,
             event: "item.marked_na",
@@ -3599,7 +3642,7 @@ export function createApp(deps: GatherGateAppDeps) {
         }
         if (prevRequestStatus !== "in_review" && reqAfter.status === "in_review") {
           await emitWebhookSafe({ workspace: ws, request: reqAfter, event: "request.in_review" });
-          await emitOperatorTriageSafe({ workspace: ws, request: reqAfter, event: "request.in_review" });
+          emitOperatorTriageSafe({ workspace: ws, request: reqAfter, event: "request.in_review" });
         }
       }
     }
@@ -3799,5 +3842,5 @@ export function createApp(deps: GatherGateAppDeps) {
     });
   });
 
-  return { app, store, inFlightReminders };
+  return { app, store, inFlightReminders, waitForPendingNotifications };
 }

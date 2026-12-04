@@ -410,35 +410,60 @@ export class Store {
       emailTo: string | null;
       digestHourUtc: number;
       eventsJson: string;
+      enabledEvents?: string[];
       chatWebhookEncrypted?: string | null;
     }
   ): void {
-    if (params.chatWebhookEncrypted !== undefined) {
-      this.db
-        .prepare(
-          `UPDATE workspaces
-           SET notify_email_mode = ?, notify_email_to = ?, notify_digest_hour_utc = ?,
-               notify_events_json = ?, notify_chat_webhook_encrypted = ?
-           WHERE id = ?`
-        )
-        .run(
-          params.emailMode,
-          params.emailTo,
-          params.digestHourUtc,
-          params.eventsJson,
-          params.chatWebhookEncrypted,
-          workspaceId
-        );
-      return;
-    }
-    this.db
-      .prepare(
-        `UPDATE workspaces
-         SET notify_email_mode = ?, notify_email_to = ?, notify_digest_hour_utc = ?,
-             notify_events_json = ?
-         WHERE id = ?`
-      )
-      .run(params.emailMode, params.emailTo, params.digestHourUtc, params.eventsJson, workspaceId);
+    this.inTransaction(() => {
+      if (params.chatWebhookEncrypted !== undefined) {
+        this.db
+          .prepare(
+            `UPDATE workspaces
+             SET notify_email_mode = ?, notify_email_to = ?, notify_digest_hour_utc = ?,
+                 notify_events_json = ?, notify_chat_webhook_encrypted = ?
+             WHERE id = ?`
+          )
+          .run(
+            params.emailMode,
+            params.emailTo,
+            params.digestHourUtc,
+            params.eventsJson,
+            params.chatWebhookEncrypted,
+            workspaceId
+          );
+      } else {
+        this.db
+          .prepare(
+            `UPDATE workspaces
+             SET notify_email_mode = ?, notify_email_to = ?, notify_digest_hour_utc = ?,
+                 notify_events_json = ?
+             WHERE id = ?`
+          )
+          .run(params.emailMode, params.emailTo, params.digestHourUtc, params.eventsJson, workspaceId);
+      }
+
+      if (params.emailMode !== "daily_digest") {
+        this.db
+          .prepare("DELETE FROM operator_notifications WHERE workspace_id = ? AND digest_sent_at IS NULL")
+          .run(workspaceId);
+      } else if (params.enabledEvents) {
+        if (params.enabledEvents.length === 0) {
+          this.db
+            .prepare("DELETE FROM operator_notifications WHERE workspace_id = ? AND digest_sent_at IS NULL")
+            .run(workspaceId);
+        } else {
+          const placeholders = params.enabledEvents.map(() => "?").join(", ");
+          this.db
+            .prepare(
+              `DELETE FROM operator_notifications
+               WHERE workspace_id = ?
+                 AND digest_sent_at IS NULL
+                 AND event NOT IN (${placeholders})`
+            )
+            .run(workspaceId, ...params.enabledEvents);
+        }
+      }
+    });
   }
 
   getPrimaryWorkspaceUserEmail(workspaceId: string): string | null {
@@ -2321,19 +2346,43 @@ export class Store {
     event: string;
     summaryJson: string;
     nowIso?: string;
-  }): OperatorNotificationRow {
+  }): OperatorNotificationRow | null {
     const id = generateId("ntf");
     const now = params.nowIso ?? new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO operator_notifications (
-           id, workspace_id, request_id, event, summary_json, digest_sent_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, NULL, ?)`
-      )
-      .run(id, params.workspaceId, params.requestId, params.event, params.summaryJson, now);
-    return this.db
-      .prepare("SELECT * FROM operator_notifications WHERE id = ?")
-      .get(id) as unknown as OperatorNotificationRow;
+    if (params.requestId) {
+      const info = this.db
+        .prepare(
+          `INSERT INTO operator_notifications (
+             id, workspace_id, request_id, event, summary_json, digest_sent_at, created_at
+           )
+           SELECT ?, ?, r.id, ?, ?, NULL, ?
+           FROM requests r
+           WHERE r.id = ? AND r.workspace_id = ? AND r.is_demo = 0 AND r.status != 'purged'`
+        )
+        .run(
+          id,
+          params.workspaceId,
+          params.event,
+          params.summaryJson,
+          now,
+          params.requestId,
+          params.workspaceId
+        );
+      if (Number(info.changes ?? 0) === 0) return null;
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO operator_notifications (
+             id, workspace_id, request_id, event, summary_json, digest_sent_at, created_at
+           ) VALUES (?, ?, NULL, ?, ?, NULL, ?)`
+        )
+        .run(id, params.workspaceId, params.event, params.summaryJson, now);
+    }
+    return (
+      (this.db
+        .prepare("SELECT * FROM operator_notifications WHERE id = ?")
+        .get(id) as unknown as OperatorNotificationRow | undefined) ?? null
+    );
   }
 
   listWorkspacesWithDailyDigest(): WorkspaceRow[] {
@@ -2394,7 +2443,8 @@ export class Store {
   markOperatorNotificationsDigested(
     workspaceId: string,
     ids: string[],
-    sentAtIso: string
+    sentAtIso: string,
+    advanceLastDigestAt = true
   ): number {
     return this.inTransaction(() => {
       let updated = 0;
@@ -2407,9 +2457,11 @@ export class Store {
         const res = stmt.run(sentAtIso, id, workspaceId);
         updated += Number(res.changes ?? 0);
       }
-      this.db
-        .prepare("UPDATE workspaces SET notify_last_digest_at = ? WHERE id = ?")
-        .run(sentAtIso, workspaceId);
+      if (advanceLastDigestAt) {
+        this.db
+          .prepare("UPDATE workspaces SET notify_last_digest_at = ? WHERE id = ?")
+          .run(sentAtIso, workspaceId);
+      }
       return updated;
     });
   }

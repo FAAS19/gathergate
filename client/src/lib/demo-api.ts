@@ -1868,8 +1868,15 @@ function detectDemoChatProvider(rawUrl: string): ChatWebhookProvider {
 function maskDemoChatUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
     const segments = parsed.pathname.split("/").filter(Boolean);
-    const prefix = segments.length > 0 ? `/${segments[0]}/...` : "/...";
+    const first = segments[0]?.toLowerCase() ?? "";
+    const isSafeStaticPrefix =
+      ((host === "hooks.slack.com" || host === "hooks.slack-gov.com") &&
+        first === "services" &&
+        segments.length > 1) ||
+      (first === "hooks" && segments.length > 1);
+    const prefix = isSafeStaticPrefix ? `/${segments[0]}/...` : "/...";
     return `${parsed.origin}${prefix}`;
   } catch {
     return "";
@@ -3319,6 +3326,9 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     state.notifications.emailTo = emailTo;
     state.notifications.digestHourUtc = digestHourUtc;
     state.notifications.events = events;
+    if (emailMode !== "daily_digest") {
+      state.notifications.pendingDigestCount = 0;
+    }
     return { ok: true, notifications: buildDemoNotificationsDto() } as T;
   }
 

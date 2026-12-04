@@ -37,7 +37,7 @@ async function bootNotificationsApp(options?: {
   });
   const db = openDatabase(path.join(tmpDir, "test.sqlite"));
   const email = options?.emailAdapter ?? new MemoryEmailAdapter();
-  const { app, store } = createApp({
+  const { app, store, waitForPendingNotifications } = createApp({
     config,
     db,
     storage: createStorageAdapter(config),
@@ -81,6 +81,7 @@ async function bootNotificationsApp(options?: {
     workspaceId: setupJson.workspace.id,
     cookie,
     json,
+    waitForPendingNotifications,
     cleanup: () => {
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -145,12 +146,20 @@ test("Chat webhook provider detection, URL masking, and Slack/Teams/Mattermost p
 
   const mmUrl = "https://chat.harbour.test/hooks/supersecretmattermostkey";
   assert.equal(detectChatWebhookProvider(mmUrl), "mattermost");
+  assert.equal(maskChatWebhookUrl(mmUrl), "https://chat.harbour.test/hooks/...");
   const mmFormatted = formatChatWebhookPayload(mmUrl, msg);
   assert.equal(mmFormatted.provider, "mattermost");
   const mmPayload = JSON.parse(mmFormatted.body) as { username: string; text: string };
   assert.equal(mmPayload.username, "GatherGate");
   assert.ok(mmPayload.text.includes("Open in GatherGate"));
   assert.ok(mmPayload.text.includes(msg.reviewUrl));
+
+  // Generic webhook URLs must never disclose a token embedded in the first path segment
+  const genericSecretUrl = "https://notify.harbour.test/SUPER_SECRET_FIRST_SEG/hook?token=abc";
+  const maskedGeneric = maskChatWebhookUrl(genericSecretUrl);
+  assert.equal(maskedGeneric, "https://notify.harbour.test/...");
+  assert.ok(!maskedGeneric.includes("SUPER_SECRET_FIRST_SEG"));
+  assert.ok(!maskedGeneric.includes("token=abc"));
 });
 
 test("Notification settings: encrypts chat webhook, redacts secrets on GET/audit, validates inputs, blocks API keys", async () => {
@@ -377,6 +386,7 @@ test("Instant operator alerts fire on item.marked_na, request.in_review, and req
       body: JSON.stringify({ notApplicable: true, note: secretNote }),
     });
     assert.equal(naRes.status, 200);
+    await ctx.waitForPendingNotifications();
 
     assert.equal(sentEmails.length, 1);
     assert.equal(sentEmails[0].to, "triage@harbour.test");
@@ -396,6 +406,7 @@ test("Instant operator alerts fire on item.marked_na, request.in_review, and req
       body: JSON.stringify({ notApplicable: true, note: "Updated private note" }),
     });
     assert.equal(naEditRes.status, 200);
+    await ctx.waitForPendingNotifications();
     assert.equal(sentEmails.length, 1);
     assert.equal(chatPosts.length, 1);
 
@@ -408,6 +419,7 @@ test("Instant operator alerts fire on item.marked_na, request.in_review, and req
     });
     assert.equal(submitRes.status, 200);
     assert.equal(((await submitRes.json()) as { requestStatus: string }).requestStatus, "in_review");
+    await ctx.waitForPendingNotifications();
 
     assert.equal(sentEmails.length, 2);
     assert.ok(sentEmails[1].subject.includes("Ready for review: FY26 Tax Pack"));
@@ -640,6 +652,128 @@ test("Multi-tenant SSRF defense blocks chat webhooks resolving to private IPs at
     assert.equal(fetchCalled, false);
     const body = (await testRes.json()) as { error: string };
     assert.match(body.error, /public https endpoint/i);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("Daily digest edge cases: empty slot defers later same-day events, >200 rows drain in one slot, deselection prunes queue, and purged requests never enqueue", async () => {
+  const delivered: EmailMessage[] = [];
+  const emailAdapter: EmailAdapter = {
+    send: async (msg) => {
+      delivered.push(msg);
+    },
+  };
+  const ctx = await bootNotificationsApp({ emailAdapter });
+
+  try {
+    // Configure daily_digest at 08:00 UTC
+    assert.equal(
+      (
+        await ctx.json("PUT", "/api/settings/notifications", {
+          emailMode: "daily_digest",
+          emailTo: "digest@harbour.test",
+          digestHourUtc: 8,
+          events: ["request.in_review", "item.marked_na", "request.overdue"],
+        })
+      ).status,
+      200
+    );
+
+    const reqRes = await ctx.json("POST", "/api/requests", {
+      title: "High-Volume Pack",
+      clientName: "Acme Holdings",
+      clientEmail: "ops@acme.test",
+      sendInvite: false,
+      items: [{ section: "Sign-Off", label: "Confirm", kind: "checkbox", required: true, validator: "none" }],
+    });
+    const req = (await reqRes.json()) as { id: string };
+
+    // 1. Empty 08:00 UTC slot -> event added at 14:05 UTC must NOT fire early at 14:10 UTC
+    const emptySlotSent = await runOperatorDigestSweep({
+      store: ctx.store,
+      email: emailAdapter,
+      baseUrl: ctx.config.baseUrl,
+      masterKey: ctx.config.masterKey,
+      config: ctx.config,
+      nowIso: "2026-12-04T08:05:00.000Z",
+    });
+    assert.equal(emptySlotSent, 0);
+    ctx.store.enqueueOperatorNotification({
+      workspaceId: ctx.workspaceId,
+      requestId: req.id,
+      event: "item.marked_na",
+      summaryJson: JSON.stringify({ requestTitle: "High-Volume Pack", clientName: "Acme Holdings", itemLabel: "Item A" }),
+      nowIso: "2026-12-04T14:05:00.000Z",
+    });
+    const earlyCheck = await runOperatorDigestSweep({
+      store: ctx.store,
+      email: emailAdapter,
+      baseUrl: ctx.config.baseUrl,
+      masterKey: ctx.config.masterKey,
+      config: ctx.config,
+      nowIso: "2026-12-04T14:10:00.000Z",
+    });
+    assert.equal(earlyCheck, 0, "Events queued after today's digest slot must wait for next day's slot");
+    assert.equal(delivered.length, 0);
+    assert.equal(ctx.store.getWorkspaceById(ctx.workspaceId)!.notify_last_digest_at, null);
+
+    // 2. Deselecting item.marked_na prunes pending item.marked_na rows immediately
+    assert.equal(
+      (
+        await ctx.json("PUT", "/api/settings/notifications", {
+          emailMode: "daily_digest",
+          emailTo: "digest@harbour.test",
+          digestHourUtc: 8,
+          events: ["request.in_review", "request.overdue"],
+        })
+      ).status,
+      200
+    );
+    assert.equal(ctx.store.countPendingOperatorNotifications(ctx.workspaceId), 0);
+
+    // 3. Queue 205 request.in_review rows before tomorrow's 08:00 UTC slot -> ALL 205 drain in the same slot (2 emails: 200 + 5)
+    for (let i = 0; i < 205; i += 1) {
+      const row = ctx.store.enqueueOperatorNotification({
+        workspaceId: ctx.workspaceId,
+        requestId: req.id,
+        event: "request.in_review",
+        summaryJson: JSON.stringify({ requestTitle: `Pack #${i + 1}`, clientName: "Acme Holdings" }),
+        nowIso: "2026-12-05T07:00:00.000Z",
+      });
+      assert.ok(row);
+    }
+    assert.equal(ctx.store.countPendingOperatorNotifications(ctx.workspaceId), 205);
+
+    const drainedCount = await runOperatorDigestSweep({
+      store: ctx.store,
+      email: emailAdapter,
+      baseUrl: ctx.config.baseUrl,
+      masterKey: ctx.config.masterKey,
+      config: ctx.config,
+      nowIso: "2026-12-05T08:05:00.000Z",
+    });
+    assert.equal(drainedCount, 2);
+    assert.equal(delivered.length, 2);
+    assert.ok(delivered[0].subject.includes("200 updates"));
+    assert.ok(delivered[1].subject.includes("5 updates"));
+    assert.equal(ctx.store.countPendingOperatorNotifications(ctx.workspaceId), 0);
+    assert.equal(
+      ctx.store.getWorkspaceById(ctx.workspaceId)!.notify_last_digest_at,
+      "2026-12-05T08:05:00.000Z"
+    );
+
+    // 4. Purged/shredded requests refuse new operator_notifications inserts at the SQL layer
+    assert.equal((await ctx.json("POST", `/api/requests/${req.id}/shred`)).status, 200);
+    const lateInsert = ctx.store.enqueueOperatorNotification({
+      workspaceId: ctx.workspaceId,
+      requestId: req.id,
+      event: "request.overdue",
+      summaryJson: JSON.stringify({ requestTitle: "High-Volume Pack", clientName: "Acme Holdings" }),
+      nowIso: "2026-12-05T09:00:00.000Z",
+    });
+    assert.equal(lateInsert, null);
+    assert.equal(ctx.store.countPendingOperatorNotifications(ctx.workspaceId), 0);
   } finally {
     ctx.cleanup();
   }

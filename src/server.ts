@@ -43,7 +43,12 @@ export function startServer(overrides?: StartServerOverrides): void {
   const storage = createStorageAdapter(config);
   const email = createEmailAdapter(config);
 
-  const { app, store, inFlightReminders } = createApp({ config, db, storage, email });
+  const { app, store, inFlightReminders, waitForPendingNotifications } = createApp({
+    config,
+    db,
+    storage,
+    email,
+  });
 
   const server = serve(
     {
@@ -106,6 +111,26 @@ export function startServer(overrides?: StartServerOverrides): void {
           console.error("[GatherGate Cron] expiry sweep failed:", err);
         }
         try {
+          purged = await runPurgeSweep({
+            store,
+            storage,
+            masterKey: config.masterKey,
+            baseUrl: config.baseUrl,
+            multiTenant: config.multiTenant,
+          });
+        } catch (err) {
+          console.error("[GatherGate Cron] purge sweep failed:", err);
+        }
+        try {
+          webhooks = await runWebhookRetrySweep({
+            store,
+            masterKey: config.masterKey,
+            multiTenant: config.multiTenant,
+          });
+        } catch (err) {
+          console.error("[GatherGate Cron] webhook retry sweep failed:", err);
+        }
+        try {
           sent = await runReminderSweep({
             store,
             email,
@@ -144,26 +169,6 @@ export function startServer(overrides?: StartServerOverrides): void {
           });
         } catch (err) {
           console.error("[GatherGate Cron] operator digest sweep failed:", err);
-        }
-        try {
-          purged = await runPurgeSweep({
-            store,
-            storage,
-            masterKey: config.masterKey,
-            baseUrl: config.baseUrl,
-            multiTenant: config.multiTenant,
-          });
-        } catch (err) {
-          console.error("[GatherGate Cron] purge sweep failed:", err);
-        }
-        try {
-          webhooks = await runWebhookRetrySweep({
-            store,
-            masterKey: config.masterKey,
-            multiTenant: config.multiTenant,
-          });
-        } catch (err) {
-          console.error("[GatherGate Cron] webhook retry sweep failed:", err);
         }
         if (
           expired.requestsExpired > 0 ||
@@ -221,6 +226,7 @@ export function startServer(overrides?: StartServerOverrides): void {
         if (cronPromise) {
           await cronPromise.catch(() => {});
         }
+        await waitForPendingNotifications().catch(() => {});
         clearTimeout(shutdownDeadline);
         try {
           db.close();

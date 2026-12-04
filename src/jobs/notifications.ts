@@ -125,8 +125,15 @@ export function detectChatWebhookProvider(rawUrl: string): ChatWebhookProvider {
 export function maskChatWebhookUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
     const segments = parsed.pathname.split("/").filter(Boolean);
-    const prefix = segments.length > 0 ? `/${segments[0]}/...` : "/...";
+    const first = segments[0]?.toLowerCase() ?? "";
+    const isSafeStaticPrefix =
+      ((host === "hooks.slack.com" || host === "hooks.slack-gov.com") &&
+        first === "services" &&
+        segments.length > 1) ||
+      (first === "hooks" && segments.length > 1);
+    const prefix = isSafeStaticPrefix ? `/${segments[0]}/...` : "/...";
     return `${parsed.origin}${prefix}`;
   } catch {
     return "";
@@ -574,6 +581,51 @@ function safeAudit(
   }
 }
 
+function isRequestActiveForNotification(store: Store, workspaceId: string, requestId: string): boolean {
+  const current = store.getRequestById(workspaceId, requestId);
+  return Boolean(current && current.status !== "purged");
+}
+
+/**
+ * Synchronously queues a daily-digest entry in SQLite when daily_digest mode is active.
+ * Safe to call inside HTTP handlers before detaching async network delivery.
+ */
+export function enqueueOperatorDigestNotification(params: {
+  store: Store;
+  workspace: WorkspaceRow;
+  request: RequestRow;
+  event: TriageEventType;
+  item?: RequestItemRow;
+  nowIso?: string;
+}): boolean {
+  const events = normalizeTriageEvents(params.workspace.notify_events_json);
+  if (!events.includes(params.event)) return false;
+  if (normalizeNotificationEmailMode(params.workspace.notify_email_mode) !== "daily_digest") {
+    return false;
+  }
+  if (params.request.is_demo !== 0) return false;
+
+  const items = params.store.listRequestItems(params.request.id);
+  const submittedItems = items.filter((i) => i.status === "submitted").length;
+  const outstandingItems = items.filter((i) => i.status === "pending" || i.status === "rejected").length;
+  const summary = {
+    requestTitle: params.request.title,
+    clientName: params.request.client_name,
+    itemLabel: params.item?.label ?? null,
+    dueAt: params.request.due_at ?? null,
+    outstandingItems,
+    submittedItems,
+  };
+  const inserted = params.store.enqueueOperatorNotification({
+    workspaceId: params.workspace.id,
+    requestId: params.request.id,
+    event: params.event,
+    summaryJson: JSON.stringify(summary),
+    nowIso: params.nowIso ?? new Date().toISOString(),
+  });
+  return Boolean(inserted);
+}
+
 export async function dispatchOperatorTriageEvent(params: {
   store: Store;
   workspace: WorkspaceRow;
@@ -589,9 +641,13 @@ export async function dispatchOperatorTriageEvent(params: {
   fetchImpl?: typeof fetch;
   lookupImpl?: LookupAllFn;
   nowIso?: string;
+  skipDigestEnqueue?: boolean;
 }): Promise<{ emailSent: boolean; digestQueued: boolean; chatSent: boolean }> {
   const events = normalizeTriageEvents(params.workspace.notify_events_json);
   if (!events.includes(params.event)) {
+    return { emailSent: false, digestQueued: false, chatSent: false };
+  }
+  if (!isRequestActiveForNotification(params.store, params.workspace.id, params.request.id)) {
     return { emailSent: false, digestQueued: false, chatSent: false };
   }
 
@@ -611,7 +667,7 @@ export async function dispatchOperatorTriageEvent(params: {
     const recipient =
       params.workspace.notify_email_to?.trim() ||
       params.store.getPrimaryWorkspaceUserEmail(params.workspace.id);
-    if (recipient) {
+    if (recipient && isRequestActiveForNotification(params.store, params.workspace.id, params.request.id)) {
       try {
         const message = operatorTriageEmail({
           brand: emailBrand(params.workspace, params.baseUrl),
@@ -652,31 +708,27 @@ export async function dispatchOperatorTriageEvent(params: {
         });
       }
     }
-  } else if (emailMode === "daily_digest" && params.request.is_demo === 0) {
+  } else if (emailMode === "daily_digest" && !params.skipDigestEnqueue && params.request.is_demo === 0) {
     try {
-      const summary = {
-        requestTitle: params.request.title,
-        clientName: params.request.client_name,
-        itemLabel: params.item?.label ?? null,
-        dueAt: params.request.due_at ?? null,
-        outstandingItems,
-        submittedItems,
-      };
-      params.store.enqueueOperatorNotification({
-        workspaceId: params.workspace.id,
-        requestId: params.request.id,
+      digestQueued = enqueueOperatorDigestNotification({
+        store: params.store,
+        workspace: params.workspace,
+        request: params.request,
         event: params.event,
-        summaryJson: JSON.stringify(summary),
+        item: params.item,
         nowIso,
       });
-      digestQueued = true;
     } catch (err) {
       console.error(`[GatherGate Notify] failed to enqueue daily digest event:`, err);
     }
   }
 
   // 2. Chat incoming webhook (Slack, Microsoft Teams, Mattermost)
-  if (params.workspace.notify_chat_webhook_encrypted?.trim()) {
+  // Re-check request status after any awaited email I/O so shredded requests never send chat alerts.
+  if (
+    params.workspace.notify_chat_webhook_encrypted?.trim() &&
+    isRequestActiveForNotification(params.store, params.workspace.id, params.request.id)
+  ) {
     try {
       const chatUrl = resolveChatWebhookUrl(params.workspace, params.masterKey);
       if (chatUrl) {
@@ -812,6 +864,8 @@ function parsePendingEntry(row: OperatorNotificationRow, baseUrl: string): Opera
   };
 }
 
+const DIGEST_BATCH_SIZE = 200;
+
 export async function runOperatorDigestSweep(params: {
   store: Store;
   email: EmailAdapter;
@@ -844,60 +898,94 @@ export async function runOperatorDigestSweep(params: {
       ws.notify_email_to?.trim() || params.store.getPrimaryWorkspaceUserEmail(ws.id);
     if (!recipient) continue;
 
-    const pendingRows = params.store.listPendingOperatorNotifications(ws.id, nowIso, 200);
-    if (pendingRows.length === 0) continue;
-
-    const entries = pendingRows
-      .map((row) => parsePendingEntry(row, params.baseUrl))
-      .filter((e): e is OperatorDigestEntry => e !== null);
-    if (entries.length === 0) continue;
+    const enabledEvents = new Set<string>(normalizeTriageEvents(ws.notify_events_json));
+    // Cutoff strictly at todaySlotIso so events arriving after an empty scheduled slot wait for tomorrow's slot.
+    const initialCheck = params.store.listPendingOperatorNotifications(ws.id, todaySlotIso, 1);
+    if (initialCheck.length === 0) continue;
 
     params.inFlightDigests?.add(ws.id);
     try {
-      const dateLabel = new Date(nowIso).toLocaleDateString("en-AU", {
+      const dateLabel = new Date(todaySlotIso).toLocaleDateString("en-AU", {
         day: "numeric",
         month: "short",
         year: "numeric",
         timeZone: "UTC",
       });
-      const message = operatorDigestEmail({
-        brand: emailBrand(ws, params.baseUrl),
-        entries,
-        dashboardUrl: `${params.baseUrl}/`,
-        dateLabel,
-      });
 
-      await sendWorkspaceOperatorEmail({
-        store: params.store,
-        workspace: ws,
-        config: params.config,
-        email: params.email,
-        masterKey: params.masterKey,
-        to: recipient,
-        requestId: null,
-        message,
-        kind: "digest",
-        isDemo: false,
-        saveToOutbox: params.saveToOutbox,
-        fetchImpl: params.fetchImpl,
-        lookupImpl: params.lookupImpl,
-      });
+      let sentForWorkspace = false;
+      while (true) {
+        const fetched = params.store.listPendingOperatorNotifications(
+          ws.id,
+          todaySlotIso,
+          DIGEST_BATCH_SIZE + 1
+        );
+        if (fetched.length === 0) break;
 
-      params.store.markOperatorNotificationsDigested(
-        ws.id,
-        pendingRows.map((r) => r.id),
-        nowIso
-      );
-      params.retryAfterMs?.delete(ws.id);
-      safeAudit(params.store, ws.id, null, "notification.digest_sent", {
-        count: entries.length,
-      });
-      digestsSent += 1;
+        const hasMore = fetched.length > DIGEST_BATCH_SIZE;
+        const batch = hasMore ? fetched.slice(0, DIGEST_BATCH_SIZE) : fetched;
+        const entries = batch
+          .filter((row) => enabledEvents.has(row.event))
+          .map((row) => parsePendingEntry(row, params.baseUrl))
+          .filter((e): e is OperatorDigestEntry => e !== null);
+
+        if (entries.length === 0) {
+          // Dismiss rows whose event types are disabled without recording a sent digest timestamp.
+          params.store.markOperatorNotificationsDigested(
+            ws.id,
+            batch.map((r) => r.id),
+            nowIso,
+            false
+          );
+          if (!hasMore) break;
+          continue;
+        }
+
+        const message = operatorDigestEmail({
+          brand: emailBrand(ws, params.baseUrl),
+          entries,
+          dashboardUrl: `${params.baseUrl}/`,
+          dateLabel,
+        });
+
+        await sendWorkspaceOperatorEmail({
+          store: params.store,
+          workspace: ws,
+          config: params.config,
+          email: params.email,
+          masterKey: params.masterKey,
+          to: recipient,
+          requestId: null,
+          message,
+          kind: "digest",
+          isDemo: false,
+          saveToOutbox: params.saveToOutbox,
+          fetchImpl: params.fetchImpl,
+          lookupImpl: params.lookupImpl,
+        });
+
+        // Only advance notify_last_digest_at once the final batch for this slot has drained.
+        params.store.markOperatorNotificationsDigested(
+          ws.id,
+          batch.map((r) => r.id),
+          nowIso,
+          !hasMore
+        );
+        params.retryAfterMs?.delete(ws.id);
+        safeAudit(params.store, ws.id, null, "notification.digest_sent", {
+          count: entries.length,
+        });
+        digestsSent += 1;
+        sentForWorkspace = true;
+        if (!hasMore) break;
+      }
+
+      if (sentForWorkspace) {
+        params.retryAfterMs?.delete(ws.id);
+      }
     } catch (err) {
       console.error(`[GatherGate Cron] operator digest failed for workspace ${ws.id}:`, err);
       params.retryAfterMs?.set(ws.id, nowMs + 30 * 60_000);
       safeAudit(params.store, ws.id, null, "notification.digest_failed", {
-        count: entries.length,
         error: (err instanceof Error ? err.message : String(err)).slice(0, 300),
       });
     } finally {
