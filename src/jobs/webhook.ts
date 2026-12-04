@@ -1,5 +1,5 @@
-import https from "node:https";
-import net from "node:net";
+import type { EmailAdapter } from "../adapters/email.js";
+import type { AppConfig } from "../config.js";
 import type {
   RequestItemRow,
   RequestRow,
@@ -9,8 +9,11 @@ import type {
   WorkspaceRow,
 } from "../db/queries.js";
 import { decryptField, generateId, hmacSha256Hex } from "../security/crypto.js";
-import { resolveWebhookEndpointRuntime, type LookupAllFn } from "../security/ssrf.js";
+import { postPinnedHttps, resolveWebhookEndpointRuntime, type LookupAllFn } from "../security/ssrf.js";
 import { maskSensitiveValue, SENSITIVE_VALIDATORS } from "../validators/index.js";
+import { dispatchOperatorTriageEvent } from "./notifications.js";
+
+export { postPinnedHttps };
 
 export const WEBHOOK_EVENTS = [
   "request.opened",
@@ -91,59 +94,6 @@ function safeLogAudit(
   } catch (err) {
     console.error(`[GatherGate Webhook] failed to write audit event ${action}:`, err);
   }
-}
-
-/**
- * Pins the HTTPS socket strictly to the pre-validated public IP address list while preserving
- * the original hostname for TLS SNI (when DNS name), certificate checks, and the HTTP Host header.
- * Raw node:https never follows redirects.
- */
-export function postPinnedHttps(params: {
-  url: string;
-  headers: Record<string, string>;
-  body: string;
-  resolvedAddresses: Array<{ address: string; family: 4 | 6 }>;
-  timeoutMs: number;
-}): Promise<{ ok: boolean; status: number }> {
-  return new Promise((resolve, reject) => {
-    const parsed = new URL(params.url);
-    const unbracketedHost = parsed.hostname.replace(/^\[|\]$/g, "");
-    const isIpLiteral = net.isIP(unbracketedHost) !== 0;
-    const bodyBuf = Buffer.from(params.body, "utf8");
-    const first = params.resolvedAddresses[0];
-    const req = https.request(
-      {
-        protocol: "https:",
-        hostname: unbracketedHost,
-        port: parsed.port ? Number(parsed.port) : 443,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: "POST",
-        agent: false,
-        ...(isIpLiteral ? {} : { servername: unbracketedHost }),
-        headers: {
-          ...params.headers,
-          host: parsed.host,
-          "content-length": String(bodyBuf.byteLength),
-        },
-        lookup: ((_host: string, opts: unknown, cb: (...args: unknown[]) => void) => {
-          if (opts && typeof opts === "object" && "all" in opts && (opts as { all?: boolean }).all) {
-            cb(null, params.resolvedAddresses);
-          } else {
-            cb(null, first.address, first.family);
-          }
-        }) as unknown as import("node:net").LookupFunction,
-        signal: AbortSignal.timeout(params.timeoutMs),
-      },
-      (res) => {
-        const status = res.statusCode ?? 0;
-        res.on("error", () => {});
-        res.destroy();
-        resolve({ ok: status >= 200 && status < 300, status });
-      }
-    );
-    req.on("error", reject);
-    req.end(bodyBuf);
-  });
 }
 
 async function postWebhookRequest(params: {
@@ -728,6 +678,9 @@ export async function runOverdueSweep(params: {
   store: Store;
   masterKey: Buffer;
   baseUrl: string;
+  config?: AppConfig;
+  email?: EmailAdapter;
+  saveToOutbox?: boolean;
   multiTenant?: boolean;
   fetchImpl?: typeof fetch;
   lookupImpl?: LookupAllFn;
@@ -782,6 +735,23 @@ export async function runOverdueSweep(params: {
           lookupImpl: params.lookupImpl,
           nowMs: itemNowMs,
           workspaceOverride: workspace,
+        });
+      }
+      if (workspace) {
+        await dispatchOperatorTriageEvent({
+          store: params.store,
+          workspace,
+          request: req,
+          event: "request.overdue",
+          masterKey: params.masterKey,
+          baseUrl: params.baseUrl,
+          config: params.config,
+          email: params.email,
+          multiTenant: params.multiTenant,
+          saveToOutbox: params.saveToOutbox,
+          fetchImpl: params.fetchImpl,
+          lookupImpl: params.lookupImpl,
+          nowIso: itemNowIso,
         });
       }
       notified += 1;

@@ -36,6 +36,12 @@ export interface WorkspaceRow {
   email_from: string | null;
   email_reply_to: string | null;
   email_config_encrypted: string | null;
+  notify_email_mode: string;
+  notify_email_to: string | null;
+  notify_digest_hour_utc: number;
+  notify_events_json: string;
+  notify_chat_webhook_encrypted: string | null;
+  notify_last_digest_at: string | null;
   created_at: string;
 }
 
@@ -180,6 +186,16 @@ export interface WebhookDeliveryRow {
   delivered_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface OperatorNotificationRow {
+  id: string;
+  workspace_id: string;
+  request_id: string | null;
+  event: string;
+  summary_json: string;
+  digest_sent_at: string | null;
+  created_at: string;
 }
 
 export interface ClientRequestBrief {
@@ -385,6 +401,51 @@ export class Store {
         "UPDATE workspaces SET email_backend = ?, email_from = ?, email_reply_to = ?, email_config_encrypted = ? WHERE id = ?"
       )
       .run(params.emailBackend, params.emailFrom, params.emailReplyTo, params.emailConfigEncrypted, workspaceId);
+  }
+
+  updateWorkspaceNotifications(
+    workspaceId: string,
+    params: {
+      emailMode: string;
+      emailTo: string | null;
+      digestHourUtc: number;
+      eventsJson: string;
+      chatWebhookEncrypted?: string | null;
+    }
+  ): void {
+    if (params.chatWebhookEncrypted !== undefined) {
+      this.db
+        .prepare(
+          `UPDATE workspaces
+           SET notify_email_mode = ?, notify_email_to = ?, notify_digest_hour_utc = ?,
+               notify_events_json = ?, notify_chat_webhook_encrypted = ?
+           WHERE id = ?`
+        )
+        .run(
+          params.emailMode,
+          params.emailTo,
+          params.digestHourUtc,
+          params.eventsJson,
+          params.chatWebhookEncrypted,
+          workspaceId
+        );
+      return;
+    }
+    this.db
+      .prepare(
+        `UPDATE workspaces
+         SET notify_email_mode = ?, notify_email_to = ?, notify_digest_hour_utc = ?,
+             notify_events_json = ?
+         WHERE id = ?`
+      )
+      .run(params.emailMode, params.emailTo, params.digestHourUtc, params.eventsJson, workspaceId);
+  }
+
+  getPrimaryWorkspaceUserEmail(workspaceId: string): string | null {
+    const row = this.db
+      .prepare("SELECT email FROM users WHERE workspace_id = ? ORDER BY created_at ASC LIMIT 1")
+      .get(workspaceId) as { email: string } | undefined;
+    return row?.email ?? null;
   }
 
   updateUserProfile(userId: string, params: { displayName: string | null; email: string }): void {
@@ -1565,6 +1626,8 @@ export class Store {
     this.db.prepare("DELETE FROM client_sessions WHERE request_id = ?").run(requestId);
     // Shred pre-purge webhook payload copies so client name/email/notes cannot linger or retry after purge.
     this.db.prepare("DELETE FROM webhook_deliveries WHERE request_id = ?").run(requestId);
+    // Shred queued operator digest rows referencing this request.
+    this.db.prepare("DELETE FROM operator_notifications WHERE request_id = ?").run(requestId);
   }
 
   markRequestPurged(
@@ -2246,6 +2309,108 @@ export class Store {
         });
       }
       return { claimed: true, delivery };
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Operator Triage Notifications & Daily Digest Queue
+  // ---------------------------------------------------------------------------
+  enqueueOperatorNotification(params: {
+    workspaceId: string;
+    requestId: string | null;
+    event: string;
+    summaryJson: string;
+    nowIso?: string;
+  }): OperatorNotificationRow {
+    const id = generateId("ntf");
+    const now = params.nowIso ?? new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO operator_notifications (
+           id, workspace_id, request_id, event, summary_json, digest_sent_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, NULL, ?)`
+      )
+      .run(id, params.workspaceId, params.requestId, params.event, params.summaryJson, now);
+    return this.db
+      .prepare("SELECT * FROM operator_notifications WHERE id = ?")
+      .get(id) as unknown as OperatorNotificationRow;
+  }
+
+  listWorkspacesWithDailyDigest(): WorkspaceRow[] {
+    return this.db
+      .prepare("SELECT * FROM workspaces WHERE notify_email_mode = 'daily_digest'")
+      .all() as unknown as WorkspaceRow[];
+  }
+
+  listPendingOperatorNotifications(
+    workspaceId: string,
+    upToIso?: string,
+    limit = 200
+  ): OperatorNotificationRow[] {
+    const clampedLimit = Math.min(500, Math.max(1, limit));
+    if (upToIso) {
+      return this.db
+        .prepare(
+          `SELECT n.*
+           FROM operator_notifications n
+           LEFT JOIN requests r ON r.id = n.request_id
+           WHERE n.workspace_id = ?
+             AND n.digest_sent_at IS NULL
+             AND n.created_at <= ?
+             AND (n.request_id IS NULL OR (r.id IS NOT NULL AND r.is_demo = 0 AND r.status != 'purged'))
+           ORDER BY n.created_at ASC
+           LIMIT ?`
+        )
+        .all(workspaceId, upToIso, clampedLimit) as unknown as OperatorNotificationRow[];
+    }
+    return this.db
+      .prepare(
+        `SELECT n.*
+         FROM operator_notifications n
+         LEFT JOIN requests r ON r.id = n.request_id
+         WHERE n.workspace_id = ?
+           AND n.digest_sent_at IS NULL
+           AND (n.request_id IS NULL OR (r.id IS NOT NULL AND r.is_demo = 0 AND r.status != 'purged'))
+         ORDER BY n.created_at ASC
+         LIMIT ?`
+      )
+      .all(workspaceId, clampedLimit) as unknown as OperatorNotificationRow[];
+  }
+
+  countPendingOperatorNotifications(workspaceId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) as c
+         FROM operator_notifications n
+         LEFT JOIN requests r ON r.id = n.request_id
+         WHERE n.workspace_id = ?
+           AND n.digest_sent_at IS NULL
+           AND (n.request_id IS NULL OR (r.id IS NOT NULL AND r.is_demo = 0 AND r.status != 'purged'))`
+      )
+      .get(workspaceId) as { c: number };
+    return Number(row.c);
+  }
+
+  markOperatorNotificationsDigested(
+    workspaceId: string,
+    ids: string[],
+    sentAtIso: string
+  ): number {
+    return this.inTransaction(() => {
+      let updated = 0;
+      const stmt = this.db.prepare(
+        `UPDATE operator_notifications
+         SET digest_sent_at = ?
+         WHERE id = ? AND workspace_id = ? AND digest_sent_at IS NULL`
+      );
+      for (const id of ids) {
+        const res = stmt.run(sentAtIso, id, workspaceId);
+        updated += Number(res.changes ?? 0);
+      }
+      this.db
+        .prepare("UPDATE workspaces SET notify_last_digest_at = ? WHERE id = ?")
+        .run(sentAtIso, workspaceId);
+      return updated;
     });
   }
 }

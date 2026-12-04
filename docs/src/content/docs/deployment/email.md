@@ -56,3 +56,7 @@ SMTP_PASS=your-app-password
 ## Multi-Tenant Email Isolation
 
 When `MULTI_TENANT=true`, GatherGate blocks private, loopback, and link-local SMTP hostnames (with DNS resolution checks on both test and live sends) to prevent SSRF, and workspaces cannot inherit host-level SMTP secrets.
+
+## Operator Triage Emails & Daily Digest
+
+Under **Settings > Notifications**, operators can also opt into **Instant alert** or scheduled **Daily digest** emails (at a chosen UTC hour) whenever a checklist enters `in_review`, a client marks an item Not applicable, or an active pack passes `due_at`. Triage emails reuse your workspace's configured email backend (or land in **Local Outbox** under `console`) and never include sensitive IDs, raw client notes, or uploaded files.

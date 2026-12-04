@@ -243,9 +243,15 @@ test("Versioned migrations upgrade legacy v0.1.0 SQLite DB cleanly and fail clos
     assert.equal(uploadRow.enc_version, "v1");
 
     const v5Tables = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys', 'webhook_deliveries')")
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('api_keys', 'webhook_deliveries', 'operator_notifications')"
+      )
       .all() as Array<{ name: string }>;
-    assert.equal(v5Tables.length, 2);
+    assert.equal(v5Tables.length, 3);
+    const wsCols = db.prepare("PRAGMA table_info(workspaces)").all() as Array<{ name: string }>;
+    assert.ok(wsCols.some((c) => c.name === "notify_email_mode"));
+    assert.ok(wsCols.some((c) => c.name === "notify_chat_webhook_encrypted"));
+    assert.ok(wsCols.some((c) => c.name === "notify_digest_hour_utc"));
     const reqCols = db.prepare("PRAGMA table_info(requests)").all() as Array<{ name: string }>;
     assert.ok(reqCols.some((c) => c.name === "overdue_notified_at"));
     assert.ok(reqCols.some((c) => c.name === "expires_at"));

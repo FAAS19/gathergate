@@ -46,6 +46,30 @@ test("operator configures branding RGB picker, email delivery, account profile a
   await page.getByRole("button", { name: "Send test email", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Test email captured in Local Outbox" })).toBeVisible();
 
+  // Notifications: configure instant email + Slack incoming webhook, verify masked preview, test email, check Light & Dark WCAG AA.
+  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("radio", { name: /Instant alert/ }).click();
+  await page.getByLabel("Recipient email (optional)").fill("triage@harbour.test");
+  await page
+    .getByLabel("Slack, Microsoft Teams or Mattermost Webhook")
+    .fill("https://hooks.slack.com/services/T000/B000/E2E_SECRET");
+  await page.getByRole("button", { name: "Save notification settings" }).click();
+  await expect(page.getByText("Notification settings saved.")).toBeVisible();
+  await expect(page.getByText("Slack connected")).toBeVisible();
+  await expect(page.getByText("https://hooks.slack.com/services/...")).toBeVisible();
+  await page.getByRole("button", { name: "Send test email", exact: true }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Test triage email captured in Local Outbox for triage@harbour.test" })
+  ).toBeVisible();
+  await expectAccessible(page, testInfo, "settings-notifications-light");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expectAccessible(page, testInfo, "settings-notifications-dark");
+  await page.getByRole("button", { name: "Switch to daylight mode" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("button", { name: "Save notification settings" }).click();
+  await expect(page.getByText("Slack connected")).toBeHidden();
+
   // Account & Security: update display name and verify sidebar reflects it.
   await page.getByRole("button", { name: "Account & Security", exact: true }).click();
   await page.getByLabel("Display name").fill("Sarah Mitchell");

@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS workspaces (
   logo_b64 TEXT,
   support_email TEXT,
   support_phone TEXT,
+  notify_email_mode TEXT NOT NULL DEFAULT 'off',
+  notify_email_to TEXT,
+  notify_digest_hour_utc INTEGER NOT NULL DEFAULT 8,
+  notify_events_json TEXT NOT NULL DEFAULT '["request.in_review","item.marked_na","request.overdue"]',
+  notify_chat_webhook_encrypted TEXT,
+  notify_last_digest_at TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -213,6 +219,19 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_ws ON webhook_deliveries(workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS operator_notifications (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  request_id TEXT REFERENCES requests(id) ON DELETE CASCADE,
+  event TEXT NOT NULL,
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  digest_sent_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_operator_notifications_pending
+  ON operator_notifications(workspace_id, digest_sent_at, created_at ASC);
 `;
 
 interface Migration {
@@ -349,6 +368,38 @@ const MIGRATIONS: Migration[] = [
         ],
       });
       db.exec("CREATE INDEX IF NOT EXISTS idx_requests_expires ON requests(status, expires_at);");
+    },
+  },
+  {
+    version: 7,
+    name: "007_operator_triage_notifications",
+    up: (db) => {
+      ensureColumns(db, {
+        workspaces: [
+          ["notify_email_mode", "TEXT NOT NULL DEFAULT 'off'"],
+          ["notify_email_to", "TEXT"],
+          ["notify_digest_hour_utc", "INTEGER NOT NULL DEFAULT 8"],
+          [
+            "notify_events_json",
+            "TEXT NOT NULL DEFAULT '[\"request.in_review\",\"item.marked_na\",\"request.overdue\"]'",
+          ],
+          ["notify_chat_webhook_encrypted", "TEXT"],
+          ["notify_last_digest_at", "TEXT"],
+        ],
+      });
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS operator_notifications (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          request_id TEXT REFERENCES requests(id) ON DELETE CASCADE,
+          event TEXT NOT NULL,
+          summary_json TEXT NOT NULL DEFAULT '{}',
+          digest_sent_at TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_operator_notifications_pending
+          ON operator_notifications(workspace_id, digest_sent_at, created_at ASC);
+      `);
     },
   },
 ];

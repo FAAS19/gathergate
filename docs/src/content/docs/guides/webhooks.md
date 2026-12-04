@@ -130,3 +130,12 @@ For headless automation and n8n HTTP Request nodes, create least-privilege Beare
 | `mcp:read` | Access `POST /mcp` read tools and bundled `SKILL.md` resources (combine with `requests:write` for MCP write tools) |
 
 Keys are stored strictly as SHA-256 hashes (shown once at creation), support optional expiry dates and instant revocation, and are blocked from session-only routes (Settings, API key management, raw sensitive ID reveal, file downloads, and `export.zip`).
+
+## Operator Triage Notifications (Email Digest & Slack / Teams / Mattermost)
+
+If your team only wants ready-to-read triage alerts without wiring an automation workflow, configure **Settings > Notifications** instead of (or alongside) signed webhooks:
+
+- **Triage triggers**: Choose any combination of **Checklist ready for review** (`request.in_review`), **Item marked Not applicable** (`item.marked_na`), and **Checklist passed due date** (`request.overdue`).
+- **Email alerts**: Pick **Off**, **Instant alert**, or **Daily digest** (at a configurable UTC hour, silently skipped on quiet days and delivered via your configured Local Outbox, SMTP, or Resend provider).
+- **Single-field chat incoming webhook**: Paste a **Slack** (`hooks.slack.com`), **Microsoft Teams** (Power Automate Workflows `*.logic.azure.com` / `*.powerplatform.com` Adaptive Cards or legacy `*.webhook.office.com` MessageCards), or **Mattermost** (`/hooks/...`) incoming webhook URL. GatherGate detects the payload format automatically, encrypts the URL at rest with AES-256-GCM, masks secrets from `GET /api/settings` and audit logs, and enforces the same SSRF, zero-redirect, and multi-tenant DNS-pinning guards used by signed webhooks.
+- **Metadata-only privacy boundary**: Operator alerts include workspace name, checklist title, client name, item label, and a direct review link. Raw sensitive national IDs, free-text client notes, and uploaded files are never sent to email or chat webhooks, and pending digest queue rows are deleted automatically whenever a request is purged or shredded.
