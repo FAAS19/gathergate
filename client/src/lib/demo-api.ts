@@ -1452,19 +1452,41 @@ const uploadedBlobData = new Map<string, { type: string; b64: string }>();
 function persistDemoState(): void {
   if (typeof window === "undefined" || !window.localStorage) return;
   try {
+    // Keep simulated credentials (webhookSecret, chatWebhookUrl) strictly in memory, never in localStorage.
+    const safeNotifications = {
+      emailMode: state.notifications.emailMode,
+      emailTo: state.notifications.emailTo,
+      digestHourUtc: state.notifications.digestHourUtc,
+      events: state.notifications.events,
+      lastDigestSentAt: state.notifications.lastDigestSentAt,
+      pendingDigestCount: state.notifications.pendingDigestCount,
+    };
+    const safeWorkspace = {
+      ...state.workspace,
+      has_webhook_secret: false,
+    };
+    const keyRecords = state.apiKeys.map((k) => ({
+      id: k.id,
+      name: k.name,
+      key_prefix: k.key_prefix,
+      scopes: [...k.scopes],
+      last_used_at: k.last_used_at,
+      expires_at: k.expires_at,
+      revoked_at: k.revoked_at,
+      created_at: k.created_at,
+    }));
     const payload = {
       seq: state.seq,
       loggedIn: state.loggedIn,
       user: state.user,
-      workspace: state.workspace,
+      workspace: safeWorkspace,
       logoDataUrl: state.logoDataUrl,
-      webhookSecret: state.webhookSecret,
       email: state.email,
-      notifications: state.notifications,
+      notifications: safeNotifications,
       templates: state.templates,
       requests: state.requests,
       outbox: state.outbox,
-      apiKeys: state.apiKeys,
+      keyRecords,
       webhookDeliveries: state.webhookDeliveries,
       otpVerifiedRequestIds: [...state.otpVerifiedRequestIds],
       uploadedBlobs: [...uploadedBlobData.entries()],
@@ -1475,17 +1497,27 @@ function persistDemoState(): void {
   }
 }
 
-function loadDemoState(): DemoState {
+function loadDemoState(): { state: DemoState; needsSanitizedRewrite: boolean } {
   const fresh = createInitialState();
-  if (typeof window === "undefined" || !window.localStorage) return fresh;
+  if (typeof window === "undefined" || !window.localStorage) {
+    return { state: fresh, needsSanitizedRewrite: false };
+  }
   try {
     const raw = window.localStorage.getItem(DEMO_STORAGE_KEY);
-    if (!raw) return fresh;
+    if (!raw) return { state: fresh, needsSanitizedRewrite: false };
     const saved = JSON.parse(raw) as Partial<DemoState> & {
       otpVerifiedRequestIds?: string[];
       uploadedBlobs?: Array<[string, { type: string; b64: string }]>;
+      keyRecords?: ApiKeyDto[];
     };
-    if (!Array.isArray(saved.requests) || !Array.isArray(saved.templates)) return fresh;
+    if (!Array.isArray(saved.requests) || !Array.isArray(saved.templates)) {
+      return { state: fresh, needsSanitizedRewrite: false };
+    }
+    const hadLegacySecrets = Boolean(
+      saved.webhookSecret ||
+        saved.notifications?.chatWebhookUrl ||
+        saved.workspace?.has_webhook_secret
+    );
     const blobs = new Map<string, Blob>(fresh.blobs);
     uploadedBlobData.clear();
     for (const [id, entry] of saved.uploadedBlobs ?? []) {
@@ -1497,40 +1529,67 @@ function loadDemoState(): DemoState {
       typeof saved.logoDataUrl === "string" && SAFE_LOGO_DATA_URL_RE.test(saved.logoDataUrl)
         ? saved.logoDataUrl
         : null;
+    const restoredWorkspace = saved.workspace
+      ? { ...saved.workspace, has_webhook_secret: false }
+      : fresh.workspace;
+    const restoredKeys = Array.isArray(saved.keyRecords)
+      ? saved.keyRecords
+      : Array.isArray(saved.apiKeys)
+        ? saved.apiKeys
+        : fresh.apiKeys;
     return {
-      ...fresh,
-      seq: typeof saved.seq === "number" ? saved.seq : fresh.seq,
-      loggedIn: typeof saved.loggedIn === "boolean" ? saved.loggedIn : fresh.loggedIn,
-      user: saved.user ?? fresh.user,
-      workspace: saved.workspace ?? fresh.workspace,
-      logoDataUrl: saved.logoDataUrl !== undefined ? restoredLogo : fresh.logoDataUrl,
-      webhookSecret: typeof saved.webhookSecret === "string" ? saved.webhookSecret : fresh.webhookSecret,
-      email: saved.email ?? fresh.email,
-      notifications: saved.notifications
-        ? {
-            ...fresh.notifications,
-            ...saved.notifications,
-            events: Array.isArray(saved.notifications.events)
-              ? saved.notifications.events
-              : fresh.notifications.events,
-          }
-        : fresh.notifications,
-      templates: saved.templates,
-      requests: saved.requests,
-      outbox: Array.isArray(saved.outbox) ? saved.outbox : fresh.outbox,
-      apiKeys: Array.isArray(saved.apiKeys) ? saved.apiKeys : fresh.apiKeys,
-      webhookDeliveries: Array.isArray(saved.webhookDeliveries)
-        ? saved.webhookDeliveries
-        : fresh.webhookDeliveries,
-      blobs,
-      otpVerifiedRequestIds: new Set(saved.otpVerifiedRequestIds ?? []),
+      needsSanitizedRewrite: hadLegacySecrets || Array.isArray(saved.apiKeys),
+      state: {
+        ...fresh,
+        seq: typeof saved.seq === "number" ? saved.seq : fresh.seq,
+        loggedIn: typeof saved.loggedIn === "boolean" ? saved.loggedIn : fresh.loggedIn,
+        user: saved.user ?? fresh.user,
+        workspace: restoredWorkspace,
+        logoDataUrl: saved.logoDataUrl !== undefined ? restoredLogo : fresh.logoDataUrl,
+        webhookSecret: "",
+        email: saved.email ?? fresh.email,
+        notifications: saved.notifications
+          ? {
+              ...fresh.notifications,
+              emailMode: saved.notifications.emailMode ?? fresh.notifications.emailMode,
+              emailTo: saved.notifications.emailTo ?? fresh.notifications.emailTo,
+              digestHourUtc:
+                typeof saved.notifications.digestHourUtc === "number"
+                  ? saved.notifications.digestHourUtc
+                  : fresh.notifications.digestHourUtc,
+              events: Array.isArray(saved.notifications.events)
+                ? saved.notifications.events
+                : fresh.notifications.events,
+              chatWebhookUrl: "",
+              lastDigestSentAt:
+                saved.notifications.lastDigestSentAt ?? fresh.notifications.lastDigestSentAt,
+              pendingDigestCount:
+                typeof saved.notifications.pendingDigestCount === "number"
+                  ? saved.notifications.pendingDigestCount
+                  : fresh.notifications.pendingDigestCount,
+            }
+          : fresh.notifications,
+        templates: saved.templates,
+        requests: saved.requests,
+        outbox: Array.isArray(saved.outbox) ? saved.outbox : fresh.outbox,
+        apiKeys: restoredKeys,
+        webhookDeliveries: Array.isArray(saved.webhookDeliveries)
+          ? saved.webhookDeliveries
+          : fresh.webhookDeliveries,
+        blobs,
+        otpVerifiedRequestIds: new Set(saved.otpVerifiedRequestIds ?? []),
+      },
     };
   } catch {
-    return fresh;
+    return { state: fresh, needsSanitizedRewrite: false };
   }
 }
 
-let state: DemoState = loadDemoState();
+const initialLoaded = loadDemoState();
+let state: DemoState = initialLoaded.state;
+if (initialLoaded.needsSanitizedRewrite) {
+  persistDemoState();
+}
 
 export function resetDemoState(): void {
   uploadedBlobData.clear();

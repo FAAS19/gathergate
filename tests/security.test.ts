@@ -228,8 +228,15 @@ test("Security: cross-tenant IDOR fails closed across all operator endpoints", a
     assert.equal(afterBulkA.reminders_paused, 0);
 
     const settingsBText = await (await ctx.app.request("/api/settings", { headers: { cookie: cookieB } })).text();
+    const settingsB = JSON.parse(settingsBText) as {
+      webhookUrl: string;
+      webhookSecret: string;
+      email: { resend: { hasApiKey: boolean } };
+    };
+    assert.equal(settingsB.webhookUrl, "");
+    assert.equal(settingsB.webhookSecret, "");
+    assert.equal(settingsB.email.resend.hasApiKey, false);
     assert.equal(settingsBText.includes("whsec_alpha_secret"), false);
-    assert.equal(settingsBText.includes("alpha.example.com"), false);
     assert.equal(settingsBText.includes("re_alpha_secret_key"), false);
   } finally {
     ctx.cleanup();
