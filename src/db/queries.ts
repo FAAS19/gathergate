@@ -238,8 +238,11 @@ export function addDaysIso(fromIso: string, days: number): string {
 
 export class Store {
   private txDepth = 0;
+  private readonly nowMs: () => number;
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync, options?: { now?: () => number }) {
+    this.nowMs = options?.now ?? (() => Date.now());
+  }
 
   private inTransaction<T>(fn: () => T): T {
     if (this.txDepth > 0) return fn();
@@ -1203,7 +1206,7 @@ export class Store {
     const hasRejected = items.some((i) => i.status === "rejected");
     const hasSubmitted = items.some((i) => i.status === "submitted");
 
-    const now = new Date().toISOString();
+    const now = new Date(this.nowMs()).toISOString();
     if (allApproved && !hasRejected && !hasSubmitted) {
       const completedAt = req.completed_at || now;
       const purgeAt = addDaysIso(completedAt, req.purge_after_days);
