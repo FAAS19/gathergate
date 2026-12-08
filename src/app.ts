@@ -381,7 +381,7 @@ function normalizeTemplateItems(raw: unknown): TemplateItemSpec[] {
 
 export function createApp(deps: GatherGateAppDeps) {
   const { config, storage, email } = deps;
-  const store = new Store(deps.db);
+  const store = new Store(deps.db, { now: deps.now });
   const app = new Hono<AppEnv>();
   const secureCookie = /^https:\/\//i.test(config.baseUrl);
   const clientDistDir = deps.clientDistDir ?? resolveDefaultClientDistDir();
