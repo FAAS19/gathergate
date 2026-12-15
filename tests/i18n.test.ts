@@ -321,6 +321,19 @@ test("migration 008, workspace defaultLocale, per-request locale, and structured
     assert.equal(okBrand.status, 200);
     const brandBody = (await okBrand.json()) as { branding: { defaultLocale: string } };
     assert.equal(brandBody.branding.defaultLocale, "en");
+    const brandAudit = ctx.db
+      .prepare("SELECT actor, action, meta_json FROM audit_events WHERE action = 'settings.branding_updated' ORDER BY created_at DESC LIMIT 1")
+      .get() as { actor: string; action: string; meta_json: string } | undefined;
+    assert.ok(brandAudit, "defaultLocale update should record an audit event");
+    assert.equal(brandAudit.actor, "operator");
+    const brandAuditMeta = JSON.parse(brandAudit.meta_json) as {
+      actorEmail?: string;
+      defaultLocaleFrom?: string;
+      defaultLocaleTo?: string;
+    };
+    assert.equal(brandAuditMeta.actorEmail, "admin@nordic.test");
+    assert.equal(brandAuditMeta.defaultLocaleFrom, "en");
+    assert.equal(brandAuditMeta.defaultLocaleTo, "en");
 
     // Create request with invalid locale fails closed
     const badReq = await ctx.app.request("/api/requests", {

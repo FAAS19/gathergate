@@ -2404,7 +2404,14 @@ export function createApp(deps: GatherGateAppDeps) {
       logo = { mime: detected.mime, b64: buf.toString("base64") };
     }
 
-    store.updateWorkspaceBranding(auth.workspace.id, { brandColor, supportEmail, supportPhone, defaultLocale, logo });
+    store.updateWorkspaceBranding(auth.workspace.id, {
+      brandColor,
+      supportEmail,
+      supportPhone,
+      defaultLocale,
+      logo,
+      actorEmail: auth.user.email,
+    });
     return c.json({ ok: true, branding: publicBranding(store.getWorkspaceById(auth.workspace.id)!) });
   });
 

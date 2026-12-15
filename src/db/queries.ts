@@ -504,21 +504,36 @@ export class Store {
       defaultLocale?: string;
       /** undefined keeps the current logo, null removes it. */
       logo?: { mime: string; b64: string } | null;
+      actorEmail?: string;
     }
   ): void {
-    this.db
-      .prepare("UPDATE workspaces SET brand_color = ?, support_email = ?, support_phone = ? WHERE id = ?")
-      .run(branding.brandColor, branding.supportEmail, branding.supportPhone, workspaceId);
-    if (branding.defaultLocale !== undefined) {
+    this.inTransaction(() => {
+      const prev = this.getWorkspaceById(workspaceId);
       this.db
-        .prepare("UPDATE workspaces SET default_locale = ? WHERE id = ?")
-        .run(branding.defaultLocale, workspaceId);
-    }
-    if (branding.logo !== undefined) {
-      this.db
-        .prepare("UPDATE workspaces SET logo_mime = ?, logo_b64 = ? WHERE id = ?")
-        .run(branding.logo?.mime ?? null, branding.logo?.b64 ?? null, workspaceId);
-    }
+        .prepare("UPDATE workspaces SET brand_color = ?, support_email = ?, support_phone = ? WHERE id = ?")
+        .run(branding.brandColor, branding.supportEmail, branding.supportPhone, workspaceId);
+      if (branding.defaultLocale !== undefined) {
+        this.db
+          .prepare("UPDATE workspaces SET default_locale = ? WHERE id = ?")
+          .run(branding.defaultLocale, workspaceId);
+      }
+      if (branding.logo !== undefined) {
+        this.db
+          .prepare("UPDATE workspaces SET logo_mime = ?, logo_b64 = ? WHERE id = ?")
+          .run(branding.logo?.mime ?? null, branding.logo?.b64 ?? null, workspaceId);
+      }
+      this.logAudit(workspaceId, null, "operator", "settings.branding_updated", {
+        ...(branding.actorEmail ? { actorEmail: branding.actorEmail } : {}),
+        ...(branding.defaultLocale !== undefined
+          ? {
+              defaultLocaleFrom: prev?.default_locale ?? "en",
+              defaultLocaleTo: branding.defaultLocale,
+            }
+          : {}),
+        hasBrandColor: Boolean(branding.brandColor),
+        logoUpdated: branding.logo !== undefined,
+      });
+    });
   }
 
   getUserByEmail(email: string): UserRow | undefined {
