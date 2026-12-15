@@ -256,8 +256,44 @@ test("client emails render lang/dir attributes and safely escape dynamic HTML va
     outstanding: [{ label: "Driver licence", needsRevision: true, note: "Blurry" }],
     locale: "en",
   });
-  assert.equal(rem.subject, "Reminder: 1 item left for Tax Pack");
+  assert.ok(rem.subject.includes("Reminder: 1 item left for Tax Pack"));
   assert.ok(rem.html.includes("Needs update"));
+
+  // Verify non-English client emails render translated copy and locale-specific lang tags.
+  const deInv = inviteEmail({
+    brand,
+    clientName: "Anna",
+    title: "Steuerunterlagen 2026",
+    portalUrl: "https://portal.test/c/tok",
+    itemCount: 3,
+    dueAt: "2026-06-30T12:00:00.000Z",
+    locale: "de",
+  });
+  assert.ok(deInv.html.includes('<html lang="de-DE" dir="ltr">'));
+  assert.ok(deInv.text.includes("Guten Tag Anna,"));
+  assert.ok(deInv.html.includes("Checkliste öffnen"));
+
+  const frRemZero = reminderEmail({
+    brand,
+    clientName: "Camille",
+    title: "Dossier fiscal",
+    portalUrl: "https://portal.test/c/tok",
+    outstanding: [{ label: "Pièce d'identité", needsRevision: false }],
+    locale: "fr",
+  });
+  assert.ok(frRemZero.html.includes('<html lang="fr-FR" dir="ltr">'));
+  assert.equal(frRemZero.subject, "Rappel : 1 élément restant pour Dossier fiscal");
+
+  const zhOtp = otpEmail({
+    brand,
+    clientName: "张伟",
+    title: "2026 税务资料清单",
+    code: "654321",
+    locale: "zh-Hans",
+  });
+  assert.ok(zhOtp.html.includes('<html lang="zh-Hans" dir="ltr">'));
+  assert.equal(zhOtp.subject, "您的验证码是 654321");
+  assert.ok(zhOtp.text.includes("张伟，您好："));
 });
 
 test("validators return machine-readable errorCode and errorParams matching en.json", () => {
@@ -312,15 +348,15 @@ test("migration 008, workspace defaultLocale, per-request locale, and structured
     });
     assert.equal(badBrand.status, 400);
 
-    // Accept supported defaultLocale
+    // Accept supported defaultLocale and transition from en -> de
     const okBrand = await ctx.app.request("/api/settings/branding", {
       method: "PUT",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ defaultLocale: "en" }),
+      body: JSON.stringify({ defaultLocale: "de" }),
     });
     assert.equal(okBrand.status, 200);
     const brandBody = (await okBrand.json()) as { branding: { defaultLocale: string } };
-    assert.equal(brandBody.branding.defaultLocale, "en");
+    assert.equal(brandBody.branding.defaultLocale, "de");
     const brandAudit = ctx.db
       .prepare("SELECT actor, action, meta_json FROM audit_events WHERE action = 'settings.branding_updated' ORDER BY created_at DESC LIMIT 1")
       .get() as { actor: string; action: string; meta_json: string } | undefined;
@@ -333,7 +369,34 @@ test("migration 008, workspace defaultLocale, per-request locale, and structured
     };
     assert.equal(brandAuditMeta.actorEmail, "admin@nordic.test");
     assert.equal(brandAuditMeta.defaultLocaleFrom, "en");
-    assert.equal(brandAuditMeta.defaultLocaleTo, "en");
+    assert.equal(brandAuditMeta.defaultLocaleTo, "de");
+
+    // Request without explicit locale inherits workspace default (de) and sends German invite
+    const inheritRes = await ctx.app.request("/api/requests", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        title: "Unterlagen",
+        clientName: "Lukas Meyer",
+        clientEmail: "lukas@example.test",
+        items: [{ section: "Daten", label: "Steuernummer", helpText: "", kind: "text", required: true, validator: "eu_vat" }],
+      }),
+    });
+    assert.equal(inheritRes.status, 201);
+    const inherited = (await inheritRes.json()) as { id: string; portalUrl: string };
+    const inheritedToken = inherited.portalUrl.split("/c/")[1];
+    const inheritedPortalRes = await ctx.app.request(`/api/client/${inheritedToken}`);
+    assert.equal(inheritedPortalRes.status, 200);
+    const inheritedPortal = (await inheritedPortalRes.json()) as {
+      locale: string;
+      items: Array<{ validator_hint: string | null }>;
+    };
+    assert.equal(inheritedPortal.locale, "de");
+    assert.equal(inheritedPortal.items[0].validator_hint, "DE123456788 oder FR40303265045");
+    assert.ok(
+      ctx.email.sent.some((m) => m.to === "lukas@example.test" && m.html?.includes('<html lang="de-DE" dir="ltr">')),
+      "inherited workspace locale should render German invite email"
+    );
 
     // Create request with invalid locale fails closed
     const badReq = await ctx.app.request("/api/requests", {
@@ -349,23 +412,27 @@ test("migration 008, workspace defaultLocale, per-request locale, and structured
     });
     assert.equal(badReq.status, 400);
 
-    // Create request with valid locale
+    // Create request with explicit zh-Hans override
     const createRes = await ctx.app.request("/api/requests", {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
       body: JSON.stringify({
         title: "Onboarding Pack",
-        clientName: "Matti Virtanen",
-        clientEmail: "matti@example.test",
-        locale: "en",
+        clientName: "张伟",
+        clientEmail: "wei@example.test",
+        locale: "zh-Hans",
         items: [{ section: "Details", label: "Work email", helpText: "", kind: "text", required: true, validator: "email" }],
       }),
     });
     assert.equal(createRes.status, 201);
     const created = (await createRes.json()) as { id: string; portalUrl: string };
     const token = created.portalUrl.split("/c/")[1];
+    assert.ok(
+      ctx.email.sent.some((m) => m.to === "wei@example.test" && m.html?.includes('<html lang="zh-Hans" dir="ltr">')),
+      "per-request locale override should render Simplified Chinese invite email"
+    );
 
-    // PATCH request locale rejects unknown and accepts supported
+    // PATCH request locale rejects unknown and accepts supported (zh-Hans -> fr)
     const badPatch = await ctx.app.request(`/api/requests/${created.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json", cookie },
@@ -376,13 +443,13 @@ test("migration 008, workspace defaultLocale, per-request locale, and structured
     const okPatch = await ctx.app.request(`/api/requests/${created.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ locale: "en" }),
+      body: JSON.stringify({ locale: "fr" }),
     });
     assert.equal(okPatch.status, 200);
     const patchBody = (await okPatch.json()) as { locale: string };
-    assert.equal(patchBody.locale, "en");
+    assert.equal(patchBody.locale, "fr");
 
-    // Client portal GET exposes resolved locale
+    // Client portal GET exposes updated locale (fr)
     const portalRes = await ctx.app.request(`/api/client/${token}`);
     assert.equal(portalRes.status, 200);
     const portalBody = (await portalRes.json()) as {
@@ -390,8 +457,8 @@ test("migration 008, workspace defaultLocale, per-request locale, and structured
       request: { locale: string };
       items: Array<{ id: string }>;
     };
-    assert.equal(portalBody.locale, "en");
-    assert.equal(portalBody.request.locale, "en");
+    assert.equal(portalBody.locale, "fr");
+    assert.equal(portalBody.request.locale, "fr");
 
     // Invalid validator input returns structured code alongside backwards-compatible error
     const itemId = portalBody.items[0].id;

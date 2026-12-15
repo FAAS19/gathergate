@@ -5,5 +5,40 @@
     "nativeName": "English",
     "bcp47": "en-AU",
     "dir": "ltr"
+  },
+  {
+    "code": "de",
+    "name": "German",
+    "nativeName": "Deutsch",
+    "bcp47": "de-DE",
+    "dir": "ltr"
+  },
+  {
+    "code": "fr",
+    "name": "French",
+    "nativeName": "Français",
+    "bcp47": "fr-FR",
+    "dir": "ltr"
+  },
+  {
+    "code": "es",
+    "name": "Spanish",
+    "nativeName": "Español",
+    "bcp47": "es-ES",
+    "dir": "ltr"
+  },
+  {
+    "code": "nl",
+    "name": "Dutch",
+    "nativeName": "Nederlands",
+    "bcp47": "nl-NL",
+    "dir": "ltr"
+  },
+  {
+    "code": "zh-Hans",
+    "name": "Chinese (Simplified)",
+    "nativeName": "简体中文",
+    "bcp47": "zh-Hans",
+    "dir": "ltr"
   }
 ]

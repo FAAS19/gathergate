@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
 import {
@@ -36,7 +36,8 @@ function Probe() {
 
 describe("client i18n helper", () => {
   it("exposes supported locales and formats greeting names safely across Latin and CJK scripts", () => {
-    expect(listLocales().some((l) => l.code === "en")).toBe(true);
+    const codes = listLocales().map((l) => l.code);
+    expect(codes).toEqual(["en", "de", "fr", "es", "nl", "zh-Hans"]);
     expect(formatGreetingName("Sarah Chen")).toBe("Sarah");
     expect(formatGreetingName("张伟")).toBe("张伟");
     expect(formatGreetingName("山田 太郎")).toBe("山田 太郎");
@@ -59,5 +60,37 @@ describe("client i18n helper", () => {
     expect(screen.getByTestId("err-api")).toHaveTextContent("Incorrect 6-digit code.");
     expect(screen.getByTestId("err-validator")).toHaveTextContent("Invalid FI VAT format");
     expect(screen.getByTestId("hint")).toHaveTextContent("8 or 9 digits, stored masked");
+  });
+
+  it("dynamically loads non-English catalogues (de, zh-Hans) and updates document lang", async () => {
+    const { rerender } = render(
+      <PortalI18nProvider locale="de">
+        <Probe />
+      </PortalI18nProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("greeting")).toHaveTextContent("Guten Tag Sarah,");
+    });
+    expect(document.documentElement.lang).toBe("de-DE");
+    expect(screen.getByTestId("plural-one")).toHaveTextContent("1 Punkt");
+    expect(screen.getByTestId("plural-many")).toHaveTextContent("3 Punkte");
+    expect(screen.getByTestId("err-api")).toHaveTextContent("Ungültiger 6-stelliger Code.");
+    expect(screen.getByTestId("err-validator")).toHaveTextContent("Ungültiges FI-USt-IdNr.-Format");
+    expect(screen.getByTestId("hint")).toHaveTextContent("8 oder 9 Ziffern, maskiert gespeichert");
+
+    rerender(
+      <PortalI18nProvider locale="zh-Hans">
+        <Probe />
+      </PortalI18nProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("greeting")).toHaveTextContent("Sarah，您好：");
+    });
+    expect(document.documentElement.lang).toBe("zh-Hans");
+    expect(screen.getByTestId("plural-many")).toHaveTextContent("共 3 项");
+    expect(screen.getByTestId("err-api")).toHaveTextContent("6 位验证码不正确。");
+    expect(screen.getByTestId("hint")).toHaveTextContent("8 或 9 位数字，加密掩码保存");
   });
 });
