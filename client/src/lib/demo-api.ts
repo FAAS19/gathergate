@@ -34,6 +34,7 @@ import {
   SENSITIVE_VALIDATORS,
   validateTextValue,
 } from "./demo-validators";
+import { isSupportedLocale, resolveClientLocale } from "./i18n";
 
 const DEMO_OTP_CODE = "482910";
 const MANUAL_COOLDOWN_MS = 15 * 60_000;
@@ -90,6 +91,7 @@ interface DemoRequestRecord {
   due_at: string | null;
   expires_at: string | null;
   legal_hold: boolean;
+  locale?: string | null;
   last_opened_at: string | null;
   last_manual_reminder_at: string | null;
   completed_at: string | null;
@@ -1615,6 +1617,7 @@ function getBranding(): BrandingDto {
     logoDataUrl: state.logoDataUrl,
     supportEmail: state.workspace.support_email,
     supportPhone: state.workspace.support_phone,
+    defaultLocale: resolveClientLocale(state.workspace.default_locale),
   };
 }
 
@@ -2102,13 +2105,17 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
   const clientMatch = pathname.match(/^\/api\/client\/([^/]+)$/);
   if (method === "GET" && clientMatch) {
     const req = findRequestByToken(decodeURIComponent(clientMatch[1]));
-    if (!req) throw new ApiError("Invalid or expired checklist link.", 404);
-    if (req.status === "expired") throw new ApiError("This checklist link has expired.", 410);
+    if (!req) throw new ApiError("Invalid or expired checklist link.", 404, "LINK_INVALID");
+    const reqLocale = resolveClientLocale(req.locale ?? state.workspace.default_locale);
+    if (req.status === "expired") {
+      throw new ApiError("This checklist link has expired.", 410, "LINK_EXPIRED", undefined, reqLocale);
+    }
     const branding = getBranding();
 
     if (req.status === "purged") {
       return {
         requiresOtp: false,
+        locale: reqLocale,
         workspaceName: state.workspace.name,
         branding,
         request: {
@@ -2118,6 +2125,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
           status: req.status,
           due_at: req.due_at,
           purge_at: req.purge_at,
+          locale: reqLocale,
         },
         items: [],
       } satisfies ClientPortalResponse as T;
@@ -2126,6 +2134,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     if (!isClientVerified(req)) {
       return {
         requiresOtp: true,
+        locale: reqLocale,
         workspaceName: state.workspace.name,
         branding,
         request: {
@@ -2135,6 +2144,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
           maskedEmail: maskEmail(req.client_email),
           status: req.status,
           due_at: req.due_at,
+          locale: reqLocale,
         },
       } satisfies ClientPortalResponse as T;
     }
@@ -2142,6 +2152,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     req.last_opened_at = new Date().toISOString();
     return {
       requiresOtp: false,
+      locale: reqLocale,
       workspaceName: state.workspace.name,
       branding,
       request: {
@@ -2154,6 +2165,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
         due_at: req.due_at,
         completed_at: req.completed_at,
         purge_at: req.purge_at,
+        locale: reqLocale,
       },
       items: req.items.map(formatItemForClient),
     } satisfies ClientPortalResponse as T;
@@ -2260,7 +2272,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       }
       const check = validateTextValue(item.validator, rawValue);
       if (!check.valid || !check.normalised) {
-        throw new ApiError(check.error || "Invalid value", 400);
+        throw new ApiError(check.error || "Invalid value", 400, check.errorCode || "INVALID_VALUE", check.errorParams);
       }
       const prevStatus = req.status;
       item.rawValue = check.normalised;
@@ -2425,6 +2437,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       purgeAfterDays?: number;
       dueAt?: string | null;
       expiresAt?: string | null;
+      locale?: string | null;
     }>(init);
 
     const template = body.templateId ? state.templates.find((t) => t.id === body.templateId) : undefined;
@@ -2477,6 +2490,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       due_at: body.dueAt ? String(body.dueAt) : null,
       expires_at: expiresAt,
       legal_hold: false,
+      locale: body.locale && isSupportedLocale(body.locale) ? body.locale : resolveClientLocale(state.workspace.default_locale),
       last_opened_at: null,
       last_manual_reminder_at: null,
       completed_at: null,
@@ -2597,11 +2611,12 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
       throw new ApiError("Checklist is closed.", 409);
     }
-    const body = parseJsonBody<{ dueAt?: unknown; expiresAt?: unknown }>(init);
+    const body = parseJsonBody<{ dueAt?: unknown; expiresAt?: unknown; locale?: unknown }>(init);
     const hasDue = Object.prototype.hasOwnProperty.call(body, "dueAt");
     const hasExpires = Object.prototype.hasOwnProperty.call(body, "expiresAt");
-    if (!hasDue && !hasExpires) {
-      throw new ApiError("Provide dueAt or expiresAt to update.", 400);
+    const hasLocale = Object.prototype.hasOwnProperty.call(body, "locale");
+    if (!hasDue && !hasExpires && !hasLocale) {
+      throw new ApiError("Provide dueAt, expiresAt, or locale to update.", 400);
     }
     let nextDue = req.due_at;
     if (hasDue) {
@@ -2646,7 +2661,22 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
         by: state.user.email,
       });
     }
-    return { ok: true, due_at: nextDue, expires_at: nextExpires } as T;
+    let nextLocale = resolveClientLocale(req.locale ?? state.workspace.default_locale);
+    if (hasLocale) {
+      if (typeof body.locale === "string" && isSupportedLocale(body.locale.trim())) {
+        const prevLocale = req.locale ?? null;
+        req.locale = body.locale.trim();
+        nextLocale = req.locale;
+        logAudit(req, "operator", "request.locale_updated", {
+          from: prevLocale,
+          to: req.locale,
+          by: state.user.email,
+        });
+      } else {
+        throw new ApiError("Unsupported locale.", 400);
+      }
+    }
+    return { ok: true, due_at: nextDue, expires_at: nextExpires, locale: nextLocale } as T;
   }
 
   const legalHoldMatch = pathname.match(/^\/api\/requests\/([^/]+)\/legal-hold$/);
@@ -3077,6 +3107,7 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       brandColor?: string | null;
       supportEmail?: string | null;
       supportPhone?: string | null;
+      defaultLocale?: string | null;
       logoDataUrl?: string | null;
     }>(init);
     const brandColor = body.brandColor ? String(body.brandColor).trim() : null;
@@ -3107,6 +3138,13 @@ async function handleDemoApiJson<T>(url: string, init?: RequestInit): Promise<T>
       }
       state.logoDataUrl = `data:${detected.mime};base64,${m[2]}`;
       state.workspace.has_logo = true;
+    }
+    if (body.defaultLocale !== undefined) {
+      const candidate = typeof body.defaultLocale === "string" ? body.defaultLocale.trim() : "";
+      if (!isSupportedLocale(candidate)) {
+        throw new ApiError("Unsupported default language.", 400);
+      }
+      state.workspace.default_locale = candidate;
     }
     state.workspace.brand_color = brandColor;
     state.workspace.support_email = supportEmail;

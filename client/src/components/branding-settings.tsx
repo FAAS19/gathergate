@@ -6,8 +6,16 @@ import { PortalPreview } from "@/components/portal-preview";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { apiJson, ApiError, type BrandingDto } from "@/lib/api";
 import { contrastRatio, isHexColor, MIN_BRAND_CONTRAST } from "@/lib/brand";
+import { listLocales } from "@/lib/i18n";
 
 const DEFAULT_COLOR = "#0F5243";
 const MAX_LOGO_BYTES = 200 * 1024;
@@ -17,15 +25,18 @@ export function BrandingSettings({ branding, onSaved }: { branding: BrandingDto;
   const [logo, setLogo] = useState<string | null>(branding.logoDataUrl);
   const [supportEmail, setSupportEmail] = useState(branding.supportEmail ?? "");
   const [supportPhone, setSupportPhone] = useState(branding.supportPhone ?? "");
+  const [defaultLocale, setDefaultLocale] = useState(branding.defaultLocale ?? "en");
   const [saving, setSaving] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const locales = listLocales();
 
   useEffect(() => {
     setColor(branding.brandColor ?? DEFAULT_COLOR);
     setLogo(branding.logoDataUrl);
     setSupportEmail(branding.supportEmail ?? "");
     setSupportPhone(branding.supportPhone ?? "");
+    setDefaultLocale(branding.defaultLocale ?? "en");
   }, [branding]);
 
   const validHex = isHexColor(color);
@@ -57,6 +68,7 @@ export function BrandingSettings({ branding, onSaved }: { branding: BrandingDto;
           brandColor: color.toUpperCase() === DEFAULT_COLOR ? null : color,
           supportEmail: supportEmail.trim() || null,
           supportPhone: supportPhone.trim() || null,
+          defaultLocale,
           // Only send the logo when it changed, so an unchanged logo is not re-uploaded.
           ...(logo !== branding.logoDataUrl ? { logoDataUrl: logo } : {}),
         }),
@@ -151,6 +163,25 @@ export function BrandingSettings({ branding, onSaved }: { branding: BrandingDto;
           </div>
         </div>
         <p className="-mt-4 text-xs text-muted-foreground">Clients see these if they get stuck.</p>
+
+        <div className="space-y-2">
+          <Label htmlFor="default-locale">Default client language</Label>
+          <Select value={defaultLocale} onValueChange={setDefaultLocale}>
+            <SelectTrigger id="default-locale" className="w-full sm:w-64">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {locales.map((loc) => (
+                <SelectItem key={loc.code} value={loc.code}>
+                  {loc.nativeName === loc.name ? loc.name : `${loc.name} (${loc.nativeName})`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">
+            Used for the client portal, verification codes, invites, reminders, and validation messages. Can be overridden per request.
+          </p>
+        </div>
 
         <Button type="submit" disabled={saving || !validHex || lowContrast}>
           {saving && <CircleNotch className="size-4 animate-spin" />}

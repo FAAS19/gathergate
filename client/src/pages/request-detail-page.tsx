@@ -11,6 +11,7 @@ import {
   Eye,
   EyeSlash as EyeOff,
   FileText,
+  Globe,
   Keyboard,
   Lock,
   PaperPlaneTilt as Send,
@@ -78,6 +79,7 @@ import {
   type SessionResponse,
   type ValidatorKey,
 } from "@/lib/api";
+import { getLocaleMeta, listLocales } from "@/lib/i18n";
 import { copyText } from "@/lib/utils";
 
 function demoPortalPath(url: string): string {
@@ -139,6 +141,7 @@ const AUDIT_LABELS: Record<string, string> = {
   "request.overdue": "Pack marked overdue",
   "request.expired": "Magic link expired automatically",
   "request.expiry_updated": "Operator updated link expiry date",
+  "request.locale_updated": "Operator updated client language",
   "request.legal_hold_enabled": "Admin enabled legal hold (auto-purge paused)",
   "request.legal_hold_released": "Admin released legal hold",
   "request.shredded": "Operator shredded pack immediately",
@@ -232,6 +235,10 @@ export function RequestDetailPage({
   const [expiryDateDraft, setExpiryDateDraft] = useState("");
   const [savingExpiry, setSavingExpiry] = useState(false);
 
+  const [localePopoverOpen, setLocalePopoverOpen] = useState(false);
+  const [savingLocale, setSavingLocale] = useState(false);
+  const availableLocales = useMemo(() => listLocales(), []);
+
   const [legalHoldOpen, setLegalHoldOpen] = useState(false);
   const [legalHoldReason, setLegalHoldReason] = useState("");
   const [savingLegalHold, setSavingLegalHold] = useState(false);
@@ -274,6 +281,7 @@ export function RequestDetailPage({
     setLegalHoldOpen(false);
     setLegalHoldReason("");
     setExpiryPopoverOpen(false);
+    setLocalePopoverOpen(false);
     setDuePopoverOpen(false);
     setAddItemOpen(false);
     setReviseTarget(null);
@@ -427,6 +435,7 @@ export function RequestDetailPage({
         addItemOpen ||
         duePopoverOpen ||
         expiryPopoverOpen ||
+        localePopoverOpen ||
         legalHoldOpen ||
         shredOpen ||
         Boolean(
@@ -578,6 +587,7 @@ export function RequestDetailPage({
     data?.request.status,
     duePopoverOpen,
     expiryPopoverOpen,
+    localePopoverOpen,
     handleReview,
     legalHoldOpen,
     previewUploadId,
@@ -738,6 +748,33 @@ export function RequestDetailPage({
       );
     } finally {
       setSavingExpiry(false);
+    }
+  }
+
+  async function handleSaveLocale(nextLocale: string) {
+    if (!id || !data) return;
+    const prevLocale = data.request.locale ?? "en";
+    if (nextLocale === prevLocale) {
+      setLocalePopoverOpen(false);
+      return;
+    }
+    setSavingLocale(true);
+    setLocalePopoverOpen(false);
+    setData((cur) => (cur ? { ...cur, request: { ...cur.request, locale: nextLocale } } : cur));
+    try {
+      await apiJson(`/api/requests/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ locale: nextLocale }),
+      });
+      toast.success(`Client language updated to ${getLocaleMeta(nextLocale).name}.`);
+      void loadDetail({ silent: true });
+    } catch (err) {
+      setData((cur) => (cur ? { ...cur, request: { ...cur.request, locale: prevLocale } } : cur));
+      toast.error(
+        err instanceof ApiError ? err.message : "Could not update client language. Changes reverted."
+      );
+    } finally {
+      setSavingLocale(false);
     }
   }
 
@@ -1108,6 +1145,40 @@ export function RequestDetailPage({
                       </div>
                     </PopoverContent>
                   </Popover>
+                  <span>·</span>
+                  <Popover open={localePopoverOpen} onOpenChange={setLocalePopoverOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={savingLocale}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-foreground underline-offset-4 hover:bg-muted hover:underline"
+                      >
+                        <Globe className="size-3 text-muted-foreground" />
+                        {getLocaleMeta(request.locale).name}
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-56 space-y-2 p-3">
+                      <Label htmlFor="edit-request-locale" className="text-xs">
+                        Client portal & email language
+                      </Label>
+                      <Select
+                        value={request.locale || "en"}
+                        onValueChange={(v) => void handleSaveLocale(v)}
+                        disabled={savingLocale}
+                      >
+                        <SelectTrigger id="edit-request-locale" size="sm">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {availableLocales.map((loc) => (
+                            <SelectItem key={loc.code} value={loc.code}>
+                              {loc.nativeName === loc.name ? loc.name : `${loc.name} (${loc.nativeName})`}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </PopoverContent>
+                  </Popover>
                 </>
               ) : (
                 <>
@@ -1118,6 +1189,7 @@ export function RequestDetailPage({
                       {request.expires_at.slice(0, 10)}
                     </span>
                   )}
+                  <span>· {getLocaleMeta(request.locale).name}</span>
                 </>
               )}
               {request.purge_at && (

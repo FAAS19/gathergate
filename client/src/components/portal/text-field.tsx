@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, CircleNotch, Lock } from "@phosphor-icons/react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { apiJson, ApiError, VALIDATOR_OPTIONS, type RequestItemDto } from "@/lib/api";
+import { apiJson, VALIDATOR_OPTIONS, type RequestItemDto } from "@/lib/api";
+import { usePortalI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 // Numeric identifiers get a number pad on phones.
@@ -30,6 +31,7 @@ export function TextField({
   locked: boolean;
   onChanged: () => Promise<void>;
 }) {
+  const { t, tRich, translateApiError, translateValidatorHint } = usePortalI18n();
   const saved = item.isSensitiveMasked ? "" : item.currentValue || "";
   const [value, setValue] = useState(saved);
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -40,7 +42,8 @@ export function TextField({
   const latestValueRef = useRef(value);
   latestValueRef.current = value;
   const hintId = useId();
-  const hint = item.validator_hint ?? VALIDATOR_OPTIONS.find((v) => v.value === item.validator)?.hint;
+  const rawHint = item.validator_hint ?? VALIDATOR_OPTIONS.find((v) => v.value === item.validator)?.hint;
+  const hint = translateValidatorHint(item.validator, rawHint);
 
   useEffect(() => {
     setValue(saved);
@@ -79,7 +82,7 @@ export function TextField({
       }
       await onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not save. Try again.");
+      setError(translateApiError(err, "portal.saveFailed"));
       setState("error");
     } finally {
       savingRef.current = false;
@@ -118,16 +121,24 @@ export function TextField({
       {item.isSensitiveMasked && item.currentValue && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Lock className="size-3.5 text-primary" />
-          Saved as <span className="font-mono tabular-nums text-foreground">{item.currentValue}</span>
+          <span>
+            {tRich("portal.text.savedAs", {
+              value: <span className="font-mono tabular-nums text-foreground">{item.currentValue}</span>,
+            })}
+          </span>
         </p>
       )}
       {item.kind === "textarea" ? (
-        <Textarea rows={3} placeholder={hint || "Type your answer"} {...common} />
+        <Textarea rows={3} placeholder={hint || t("portal.text.placeholder")} {...common} />
       ) : (
         <Input
           {...common}
           className={cn("h-10", common.className)}
-          placeholder={item.isSensitiveMasked && item.currentValue ? "Enter a new value to replace it" : hint || "Type your answer"}
+          placeholder={
+            item.isSensitiveMasked && item.currentValue
+              ? t("portal.text.replacePlaceholder")
+              : hint || t("portal.text.placeholder")
+          }
           inputMode={NUMERIC_VALIDATORS.has(item.validator) ? "numeric" : TEL_VALIDATORS.has(item.validator) ? "tel" : undefined}
           autoComplete="off"
           onKeyDown={(e) => {
@@ -141,20 +152,20 @@ export function TextField({
       <p id={hintId} className="flex min-h-5 items-center gap-1.5 text-xs" aria-live="polite">
         {state === "saving" ? (
           <span className="flex items-center gap-1.5 text-muted-foreground">
-            <CircleNotch className="size-3.5 animate-spin" /> Checking
+            <CircleNotch className="size-3.5 animate-spin" /> {t("portal.text.checking")}
           </span>
         ) : state === "error" ? (
           <span className="font-medium text-destructive">{error}</span>
         ) : state === "saved" ? (
           <span className="flex items-center gap-1.5 font-medium text-primary animate-in fade-in duration-200">
-            <Check className="size-3.5" /> Verified and saved
+            <Check className="size-3.5" /> {t("portal.text.verifiedAndSaved")}
           </span>
         ) : item.status === "submitted" ? (
           <span className="flex items-center gap-1.5 text-muted-foreground">
-            <Check className="size-3.5 text-primary" /> Saved
+            <Check className="size-3.5 text-primary" /> {t("portal.text.saved")}
           </span>
         ) : (
-          <span className="text-muted-foreground">Saves automatically when you finish typing</span>
+          <span className="text-muted-foreground">{t("portal.text.autoSaveHint")}</span>
         )}
       </p>
     </div>

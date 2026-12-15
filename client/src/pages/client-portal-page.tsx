@@ -19,6 +19,12 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/co
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiJson, ApiError, type BrandingDto, type ClientPortalResponse, type RequestItemDto } from "@/lib/api";
 import { brandStyle } from "@/lib/brand";
+import {
+  detectBrowserLocale,
+  formatGreetingName,
+  PortalI18nProvider,
+  usePortalI18n,
+} from "@/lib/i18n";
 import { getInitials } from "@/lib/identity";
 import { cn } from "@/lib/utils";
 
@@ -28,16 +34,6 @@ function scrollToItem(id: string) {
   const el = document.getElementById(`portal-item-${id}`);
   el?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
   el?.querySelector<HTMLElement>("input, textarea, button, [tabindex='0']")?.focus({ preventScroll: true });
-}
-
-function formatDue(iso: string | null | undefined, style: "short" | "long" = "short") {
-  if (!iso) return null;
-  return new Date(iso).toLocaleDateString("en-AU", {
-    ...(style === "long"
-      ? { weekday: "long", day: "numeric", month: "long" }
-      : { day: "numeric", month: "short" }),
-    timeZone: "UTC",
-  });
 }
 
 function FirmMark({ branding }: { branding: BrandingDto }) {
@@ -54,9 +50,10 @@ function FirmMark({ branding }: { branding: BrandingDto }) {
 }
 
 function StatusDot({ item }: { item: RequestItemDto }) {
+  const { t } = usePortalI18n();
   if (item.status === "approved") {
     return (
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground" title="Accepted">
+      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground" title={t("portal.status.accepted")}>
         <Lock className="size-3" />
       </span>
     );
@@ -66,7 +63,7 @@ function StatusDot({ item }: { item: RequestItemDto }) {
       <span
         key="done"
         className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground animate-in zoom-in-50 fade-in duration-200 motion-reduce:animate-none"
-        title="Done"
+        title={t("portal.status.done")}
       >
         <Check className="size-3" weight="bold" />
       </span>
@@ -74,17 +71,18 @@ function StatusDot({ item }: { item: RequestItemDto }) {
   }
   if (item.status === "rejected") {
     return (
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700" title="Needs an update">
+      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700" title={t("portal.status.needsUpdate")}>
         <AlertTriangle className="size-3" />
       </span>
     );
   }
-  return <span className="mt-0.5 size-5 shrink-0 rounded-full border-2 border-input" title="To do" />;
+  return <span className="mt-0.5 size-5 shrink-0 rounded-full border-2 border-input" title={t("portal.status.todo")} />;
 }
 
 function SectionNav({ sections, onPick }: { sections: Array<[string, RequestItemDto[]]>; onPick: (id: string) => void }) {
+  const { t } = usePortalI18n();
   return (
-    <nav aria-label="Checklist sections" className="space-y-5">
+    <nav aria-label={t("portal.nav.ariaLabel")} className="space-y-5">
       {sections.map(([name, items]) => (
         <div key={name}>
           <p className="mb-1.5 px-2 text-xs font-medium text-muted-foreground">{name}</p>
@@ -128,35 +126,43 @@ function CenteredShell({ branding, children }: { branding?: BrandingDto; childre
 }
 
 function PortalFooter({ branding }: { branding?: BrandingDto }) {
+  const { t, tRich } = usePortalI18n();
   const contact = [branding?.supportEmail, branding?.supportPhone].filter(Boolean) as string[];
   return (
     <footer className="flex flex-col items-center gap-3 px-4 text-center text-xs text-muted-foreground">
       {branding && contact.length > 0 && (
         <p>
-          Questions? Contact {branding.name} at{" "}
-          {contact.map((c, i) => (
-            <span key={c}>
-              {i > 0 && " or "}
-              <a
-                href={c.includes("@") ? `mailto:${c}` : `tel:${c.replace(/[^\d+]/g, "")}`}
-                className="whitespace-nowrap font-medium text-foreground underline-offset-4 hover:underline"
-              >
-                {c}
-              </a>
-            </span>
-          ))}
+          {tRich("portal.footer.contact", {
+            brand: branding.name,
+            contacts: (
+              <>
+                {contact.map((c, i) => (
+                  <span key={c}>
+                    {i > 0 && t("portal.footer.contactOr")}
+                    <a
+                      href={c.includes("@") ? `mailto:${c}` : `tel:${c.replace(/[^\d+]/g, "")}`}
+                      className="whitespace-nowrap font-medium text-foreground underline-offset-4 hover:underline"
+                    >
+                      {c}
+                    </a>
+                  </span>
+                ))}
+              </>
+            ),
+          })}
         </p>
       )}
       <p className="flex items-center gap-1.5">
-        <ShieldCheck className="size-3.5" /> Encrypted on arrival · Secured by GatherGate
+        <ShieldCheck className="size-3.5" /> {t("portal.footer.encrypted")}
       </p>
     </footer>
   );
 }
 
 function CompletionCard({ data, items }: { data: ClientPortalResponse; items: RequestItemDto[] }) {
+  const { t, tPlural, formatDateTime } = usePortalI18n();
   const complete = data.request.status === "completed";
-  const firstName = data.request.client_name.split(" ")[0];
+  const greetingName = formatGreetingName(data.request.client_name);
   const na = items.filter((i) => i.client_na).length;
   return (
     <div
@@ -167,16 +173,20 @@ function CompletionCard({ data, items }: { data: ClientPortalResponse; items: Re
         <CheckCircle2 className="size-6" />
       </span>
       <h2 className="mt-4 text-xl font-semibold tracking-tight">
-        {complete ? "Everything's been accepted" : `All done, ${firstName}`}
+        {complete
+          ? t("portal.completion.acceptedHeading")
+          : t("portal.completion.submittedHeading", { name: greetingName })}
       </h2>
       <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
         {complete
-          ? `${data.branding.name} has reviewed and accepted every item. Nothing else is needed from you.`
-          : `${data.branding.name} has what they need. You'll only hear from them if something needs another look.`}
+          ? t("portal.completion.acceptedBody", { brand: data.branding.name })
+          : t("portal.completion.submittedBody", { brand: data.branding.name })}
       </p>
       <p className="mt-5 text-xs tabular-nums text-muted-foreground">
-        {items.length} items{na > 0 ? `, ${na} marked not applicable` : ""}
-        {data.request.completed_at && ` · Completed ${new Date(data.request.completed_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`}
+        {tPlural("portal.itemsCount", items.length)}
+        {na > 0 ? `, ${t("portal.completion.markedNa", { count: na })}` : ""}
+        {data.request.completed_at &&
+          ` · ${t("portal.completion.completedAt", { dateTime: formatDateTime(data.request.completed_at) })}`}
       </p>
     </div>
   );
@@ -193,6 +203,7 @@ function ItemCard({
   requestClosed: boolean;
   onChanged: () => Promise<void>;
 }) {
+  const { t, translateApiError } = usePortalI18n();
   const locked = item.status === "approved" || requestClosed;
   const [savingCheck, setSavingCheck] = useState(false);
 
@@ -202,7 +213,7 @@ function ItemCard({
       await apiJson(`/api/client/${token}/items/${item.id}`, { method: "POST", body: JSON.stringify({ checked: true }) });
       await onChanged();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not save. Try again.");
+      toast.error(translateApiError(err, "portal.saveFailed"));
     } finally {
       setSavingCheck(false);
     }
@@ -223,14 +234,14 @@ function ItemCard({
           <div>
             <h3 id={`label-${item.id}`} className="font-sans text-[15px] font-semibold leading-6">
               {item.label}
-              {!item.required && <span className="ml-2 text-xs font-normal text-muted-foreground">Optional</span>}
+              {!item.required && <span className="ml-2 text-xs font-normal text-muted-foreground">{t("portal.item.optional")}</span>}
             </h3>
             {item.help_text && <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{item.help_text}</p>}
           </div>
 
           {item.status === "rejected" && item.review_note && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950">
-              <span className="font-medium">Please update:</span> {item.review_note}
+              <span className="font-medium">{t("portal.item.pleaseUpdate")}</span> {item.review_note}
             </div>
           )}
 
@@ -250,7 +261,7 @@ function ItemCard({
                   disabled={locked || savingCheck || confirmed}
                   onCheckedChange={(c) => c === true && confirmDeclaration()}
                 />
-                <span>I confirm the above is true and correct</span>
+                <span>{t("portal.item.confirmCheckbox")}</span>
               </label>
             );
           })()}
@@ -262,41 +273,27 @@ function ItemCard({
   );
 }
 
-export function ClientPortalPage() {
-  const { token } = useParams<{ token: string }>();
-  const [data, setData] = useState<ClientPortalResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+interface PortalLoadError {
+  status?: number;
+  code?: string;
+  locale?: string;
+}
+
+function ClientPortalView({
+  token,
+  data,
+  loading,
+  loadError,
+  onReload,
+}: {
+  token: string | undefined;
+  data: ClientPortalResponse | null;
+  loading: boolean;
+  loadError: PortalLoadError | null;
+  onReload: () => Promise<void>;
+}) {
+  const { t, tPlural, tRich, formatDue } = usePortalI18n();
   const [sheetOpen, setSheetOpen] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!token) {
-      setLoadError("This link isn't working.");
-      setLoading(false);
-      return;
-    }
-    try {
-      setData(await apiJson<ClientPortalResponse>(`/api/client/${token}`));
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(err instanceof ApiError ? err.message : "This link isn't working.");
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (!data) return;
-    const prevTitle = document.title;
-    document.title = `${data.request.title} · ${data.branding.name}`;
-    return () => {
-      document.title = prevTitle;
-    };
-  }, [data]);
 
   const items = data?.items ?? [];
   const sections = useMemo(() => {
@@ -308,7 +305,7 @@ export function ClientPortalPage() {
   if (loading) {
     return (
       <div className="light min-h-screen bg-background px-4 py-10">
-        <div className="mx-auto max-w-2xl space-y-4" aria-busy="true" aria-label="Loading checklist">
+        <div className="mx-auto max-w-2xl space-y-4" aria-busy="true" aria-label={t("portal.loading")}>
           <Skeleton className="h-7 w-40" />
           <Skeleton className="mt-8 h-9 w-2/3" />
           <Skeleton className="h-32 w-full rounded-xl" />
@@ -319,17 +316,15 @@ export function ClientPortalPage() {
   }
 
   if (loadError || !data) {
-    const isExpired = loadError === "This checklist link has expired.";
+    const isExpired = loadError?.code === "LINK_EXPIRED" || loadError?.status === 410;
     return (
       <CenteredShell>
         <div className="max-w-sm text-center">
           <h1 className="text-xl font-semibold tracking-tight">
-            {isExpired ? "This checklist link has expired" : "This link isn't working"}
+            {isExpired ? t("portal.link.expiredHeading") : t("portal.link.invalidHeading")}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {isExpired
-              ? "The submission window for this link has closed. Ask the person who sent it for a new link."
-              : "It may have expired or been replaced. Ask the person who sent it for a new link."}
+            {isExpired ? t("portal.link.expiredBody") : t("portal.link.invalidBody")}
           </p>
         </div>
       </CenteredShell>
@@ -340,9 +335,9 @@ export function ClientPortalPage() {
     return (
       <CenteredShell branding={data.branding}>
         <div className="max-w-sm text-center">
-          <h1 className="text-xl font-semibold tracking-tight">This checklist has closed</h1>
+          <h1 className="text-xl font-semibold tracking-tight">{t("portal.link.closedHeading")}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            The files for {data.request.title} were permanently deleted under {data.branding.name}'s retention policy.
+            {t("portal.link.closedBody", { title: data.request.title, brand: data.branding.name })}
           </p>
         </div>
       </CenteredShell>
@@ -352,7 +347,12 @@ export function ClientPortalPage() {
   if (data.requiresOtp) {
     return (
       <CenteredShell branding={data.branding}>
-        <OtpGate token={token!} maskedEmail={data.request.maskedEmail ?? "your email"} title={data.request.title} onVerified={load} />
+        <OtpGate
+          token={token!}
+          maskedEmail={data.request.maskedEmail ?? t("portal.otp.fallbackEmail")}
+          title={data.request.title}
+          onVerified={onReload}
+        />
       </CenteredShell>
     );
   }
@@ -365,7 +365,7 @@ export function ClientPortalPage() {
   const requiredDone = checkSet.length > 0 && checkSet.every(isDone) && rejected.length === 0;
   const requestClosed = data.request.status === "completed";
   const due = formatDue(data.request.due_at, "long");
-  const firstName = data.request.client_name.split(" ")[0];
+  const greetingName = formatGreetingName(data.request.client_name);
   const pick = (id: string) => {
     setSheetOpen(false);
     // Let the sheet close before scrolling so focus lands on the item.
@@ -379,17 +379,20 @@ export function ClientPortalPage() {
           <FirmMark branding={data.branding} />
           <div className="flex items-center gap-3">
             <span className="text-sm tabular-nums text-muted-foreground" aria-live="polite">
-              <span className="font-medium text-foreground">{done}</span> of {items.length} done
+              {tRich("portal.header.progress", {
+                done: <span className="font-medium text-foreground">{done}</span>,
+                total: items.length,
+              })}
             </span>
             <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
               <SheetTrigger asChild>
-                <Button variant="outline" size="sm" className="lg:hidden" aria-label="Jump to an item">
+                <Button variant="outline" size="sm" className="lg:hidden" aria-label={t("portal.nav.jumpToItem")}>
                   <ListChecks className="size-4" />
                 </Button>
               </SheetTrigger>
               <SheetContent side="bottom" className="light max-h-[75vh] overflow-y-auto rounded-t-xl bg-background text-foreground" style={brandStyle(data.branding.brandColor)}>
                 <SheetHeader>
-                  <SheetTitle>Jump to an item</SheetTitle>
+                  <SheetTitle>{t("portal.nav.jumpToItem")}</SheetTitle>
                 </SheetHeader>
                 <div className="px-2 pb-6">
                   <SectionNav sections={sections} onPick={pick} />
@@ -401,7 +404,7 @@ export function ClientPortalPage() {
         <div
           className="h-0.5 bg-muted"
           role="progressbar"
-          aria-label="Checklist progress"
+          aria-label={t("portal.header.progressAriaLabel")}
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -419,7 +422,7 @@ export function ClientPortalPage() {
 
         <main className="mx-auto w-full max-w-2xl">
           <div className="mb-8">
-            <p className="text-sm text-muted-foreground">Hi {firstName},</p>
+            <p className="text-sm text-muted-foreground">{t("portal.hero.greeting", { name: greetingName })}</p>
             <h1 className="mt-1 text-2xl font-semibold leading-tight tracking-[-0.02em] sm:text-[26px]">
               {data.request.title}
             </h1>
@@ -427,17 +430,19 @@ export function ClientPortalPage() {
               <p className="mt-2.5 whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{data.request.welcome_note}</p>
             )}
             <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
-              <span>{items.length} items</span>
+              <span>{tPlural("portal.itemsCount", items.length)}</span>
               {due && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
-                    Please finish by <span className="font-medium text-foreground">{due}</span>
+                    {tRich("portal.hero.finishBy", {
+                      due: <span className="font-medium text-foreground">{due}</span>,
+                    })}
                   </span>
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <span>Saves automatically</span>
+              <span>{t("portal.hero.savesAutomatically")}</span>
             </p>
           </div>
 
@@ -445,7 +450,7 @@ export function ClientPortalPage() {
             <div role="alert" className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
               <p className="flex items-center gap-2 text-sm font-semibold">
                 <AlertTriangle className="size-4 text-amber-700" />
-                {rejected.length === 1 ? "1 item needs an update" : `${rejected.length} items need an update`}
+                {tPlural("portal.rejected.heading", rejected.length)}
               </p>
               <ul className="mt-2 space-y-1 pl-6 text-sm">
                 {rejected.map((it) => (
@@ -473,7 +478,7 @@ export function ClientPortalPage() {
                 </h2>
                 <div className="space-y-3">
                   {sectionItems.map((item) => (
-                    <ItemCard key={item.id} item={item} token={token!} requestClosed={requestClosed} onChanged={load} />
+                    <ItemCard key={item.id} item={item} token={token!} requestClosed={requestClosed} onChanged={onReload} />
                   ))}
                 </div>
               </section>
@@ -486,5 +491,64 @@ export function ClientPortalPage() {
         <PortalFooter branding={data.branding} />
       </div>
     </div>
+  );
+}
+
+export function ClientPortalPage() {
+  const { token } = useParams<{ token: string }>();
+  const [data, setData] = useState<ClientPortalResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<PortalLoadError | null>(null);
+
+  const load = useCallback(async () => {
+    if (!token) {
+      setLoadError({ status: 404, code: "LINK_INVALID" });
+      setLoading(false);
+      return;
+    }
+    try {
+      setData(await apiJson<ClientPortalResponse>(`/api/client/${token}`));
+      setLoadError(null);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setLoadError({ status: err.status, code: err.code, locale: err.locale });
+      } else {
+        setLoadError({ status: 404, code: "LINK_INVALID" });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!data) return;
+    const prevTitle = document.title;
+    document.title = `${data.request.title} · ${data.branding.name}`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [data]);
+
+  const portalLocale =
+    data?.locale ??
+    data?.request.locale ??
+    data?.branding.defaultLocale ??
+    loadError?.locale ??
+    detectBrowserLocale();
+
+  return (
+    <PortalI18nProvider locale={portalLocale}>
+      <ClientPortalView
+        token={token}
+        data={data}
+        loading={loading}
+        loadError={loadError}
+        onReload={load}
+      />
+    </PortalI18nProvider>
   );
 }

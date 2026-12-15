@@ -46,9 +46,15 @@ export function listValidators() {
 
 export function validateTextValue(validator: ValidatorKey, raw: string): ValidationResult {
   const trimmed = raw.trim();
-  if (!trimmed) return { valid: false, error: "Value is required" };
+  if (!trimmed) return { valid: false, error: "Value is required", errorCode: "validator.required" };
   const def = REGISTRY.get(validator);
-  if (!def) return { valid: false, error: "This field has an unknown validator. Contact the sender." };
+  if (!def) {
+    return {
+      valid: false,
+      error: "This field has an unknown validator. Contact the sender.",
+      errorCode: "validator.unknown",
+    };
+  }
   return def.validate(trimmed);
 }
 

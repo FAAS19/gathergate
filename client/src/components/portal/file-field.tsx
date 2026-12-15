@@ -3,7 +3,8 @@ import { useDropzone } from "react-dropzone";
 import { ArrowsClockwise, Camera, CircleNotch, CloudArrowUp, FileText, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { apiJson, apiUploadWithProgress, ApiError, formatBytes, IS_DEMO, type RequestItemDto } from "@/lib/api";
+import { apiJson, apiUploadWithProgress, IS_DEMO, type RequestItemDto } from "@/lib/api";
+import { usePortalI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const GROUP_ACCEPT: Record<string, Record<string, string[]>> = {
@@ -26,9 +27,17 @@ function acceptFor(groups?: string[]) {
   return Object.assign({}, ...groups.map((g) => GROUP_ACCEPT[g] ?? {})) as Record<string, string[]>;
 }
 
-function typeLabel(groups?: string[]) {
-  if (!groups?.length) return "PDF, images, Word, Excel or CSV";
-  const names: Record<string, string> = { pdf: "PDF", image: "JPG, PNG", spreadsheet: "Excel, CSV", document: "Word, TXT" };
+function formatAllowedTypes(
+  t: ReturnType<typeof usePortalI18n>["t"],
+  groups?: string[]
+) {
+  if (!groups?.length) return t("portal.file.typesAll");
+  const names: Record<string, string> = {
+    pdf: t("portal.file.typePdf"),
+    image: t("portal.file.typeImage"),
+    spreadsheet: t("portal.file.typeSpreadsheet"),
+    document: t("portal.file.typeDocument"),
+  };
   return groups.map((g) => names[g] ?? g.toUpperCase()).join(", ");
 }
 
@@ -48,6 +57,7 @@ export function FileField({
   locked: boolean;
   onChanged: () => Promise<void>;
 }) {
+  const { t, tPlural, formatBytes, translateApiError } = usePortalI18n();
   const [progress, setProgress] = useState<{ pct: number; label: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -70,10 +80,10 @@ export function FileField({
       setError(null);
       const tooBig = files.find((f) => f.size > maxMb * 1024 * 1024);
       if (tooBig) {
-        setError(`"${tooBig.name}" is larger than ${maxMb} MB.`);
+        setError(t("portal.file.tooLarge", { name: tooBig.name, maxMb }));
         return;
       }
-      const label = files.length === 1 ? files[0].name : `${files.length} files`;
+      const label = files.length === 1 ? files[0].name : tPlural("portal.file.filesCount", files.length);
       setProgress({ pct: 0, label });
       try {
         const fd = new FormData();
@@ -100,13 +110,13 @@ export function FileField({
         }
         await onChanged();
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : "Upload failed. Try again.");
+        setError(translateApiError(err, "portal.file.uploadFailed"));
       } finally {
         setProgress(null);
         replaceTarget.current = null;
       }
     },
-    [item.config.multiple, item.id, locked, maxMb, onChanged, token]
+    [item.config.multiple, item.id, locked, maxMb, onChanged, t, tPlural, token, translateApiError]
   );
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
@@ -115,8 +125,8 @@ export function FileField({
         const isTooMany = rejected.some((r) => r.errors?.some((e) => e.code === "too-many-files"));
         setError(
           isTooMany
-            ? "Only one file is accepted for this item."
-            : `That file type is not accepted here. Use ${typeLabel(item.config.allowedGroups)}.`
+            ? t("portal.file.onlyOneAccepted")
+            : t("portal.file.typeNotAccepted", { types: formatAllowedTypes(t, item.config.allowedGroups) })
         );
         return;
       }
@@ -132,10 +142,10 @@ export function FileField({
     setError(null);
     try {
       await apiJson(`/api/client/${token}/uploads/${uploadId}`, { method: "DELETE" });
-      toast.success(`Removed ${name}`);
+      toast.success(t("portal.file.removedToast", { name }));
       await onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not remove the file.");
+      setError(translateApiError(err, "portal.file.removeFailed"));
     } finally {
       setRemovingId(null);
     }
@@ -152,7 +162,7 @@ export function FileField({
   return (
     <div className="space-y-2.5">
       {item.uploads.length > 0 && (
-        <ul className="space-y-2" aria-label="Uploaded files">
+        <ul className="space-y-2" aria-label={t("portal.file.uploadedFilesAriaLabel")}>
           {item.uploads.map((u) => (
             <li
               key={u.id}
@@ -173,7 +183,7 @@ export function FileField({
                 <div className="flex shrink-0 items-center gap-1">
                     {!item.config.multiple && (
                     <Button type="button" variant="ghost" size="sm" onClick={() => replace(u.id)} disabled={busy}>
-                      <ArrowsClockwise className="size-3.5" /> Replace
+                      <ArrowsClockwise className="size-3.5" /> {t("portal.file.replace")}
                     </Button>
                   )}
                   <Button
@@ -181,7 +191,7 @@ export function FileField({
                     variant="ghost"
                     size="icon"
                     className="size-8 text-muted-foreground hover:text-destructive"
-                    aria-label={`Remove ${u.original_name}`}
+                    aria-label={t("portal.file.removeAriaLabel", { name: u.original_name })}
                     onClick={() => remove(u.id, u.original_name)}
                     disabled={busy || removingId === u.id}
                   >
@@ -199,13 +209,13 @@ export function FileField({
           <div className="flex items-center justify-between gap-3 text-sm">
             <span className="truncate font-medium">{progress.label}</span>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-              {progress.pct < 100 ? `${progress.pct}%` : "Encrypting"}
+              {progress.pct < 100 ? `${progress.pct}%` : t("portal.file.encrypting")}
             </span>
           </div>
           <div
             className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
             role="progressbar"
-            aria-label={`Uploading ${progress.label}`}
+            aria-label={t("portal.file.uploadingAriaLabel", { label: progress.label })}
             aria-valuenow={progress.pct}
             aria-valuemin={0}
             aria-valuemax={100}
@@ -229,10 +239,13 @@ export function FileField({
             busy ? "pointer-events-none opacity-60" : "cursor-pointer",
             !showDropzone && "hidden"
           ),
-          "aria-label": `Upload ${item.label}`,
+          "aria-label": t("portal.file.uploadAriaLabel", { label: item.label }),
         })}
       >
-        <input {...getInputProps({ "aria-label": `Choose files for ${item.label}` })} data-testid={`file-input-${item.id}`} />
+        <input
+          {...getInputProps({ "aria-label": t("portal.file.chooseFilesAriaLabel", { label: item.label }) })}
+          data-testid={`file-input-${item.id}`}
+        />
         <CloudArrowUp
           className={cn(
             "shrink-0 text-primary transition-transform duration-200",
@@ -243,17 +256,17 @@ export function FileField({
         <div className={cn(hasUploads ? "min-w-0 flex-1" : "mt-1.5")}>
           <p className="text-sm font-medium">
             {isDragActive
-              ? "Drop to upload"
+              ? t("portal.file.dropToUpload")
               : hasUploads
                 ? coarse
-                  ? "Add another file"
-                  : "Add another file or drop here"
+                  ? t("portal.file.addAnotherCoarse")
+                  : t("portal.file.addAnother")
                 : coarse
-                  ? "Tap to choose a file"
-                  : "Drop files here or click to browse"}
+                  ? t("portal.file.tapToChoose")
+                  : t("portal.file.dropOrBrowse")}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {typeLabel(item.config.allowedGroups)} up to {maxMb} MB
+            {t("portal.file.typesUpTo", { types: formatAllowedTypes(t, item.config.allowedGroups), maxMb })}
           </p>
         </div>
       </div>
@@ -261,7 +274,7 @@ export function FileField({
       {showDropzone && coarse && allowsImages && (
         <>
           <Button type="button" variant="outline" size="sm" className="h-9 w-full" onClick={() => cameraInput.current?.click()} disabled={busy}>
-            <Camera className="size-4" /> Take a photo
+            <Camera className="size-4" /> {t("portal.file.takePhoto")}
           </Button>
           <input
             ref={cameraInput}

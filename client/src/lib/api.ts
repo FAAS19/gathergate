@@ -29,6 +29,7 @@ export interface WorkspaceDto {
   has_logo: boolean;
   support_email: string | null;
   support_phone: string | null;
+  default_locale?: string;
   created_at: string;
 }
 
@@ -38,6 +39,7 @@ export interface BrandingDto {
   logoDataUrl: string | null;
   supportEmail: string | null;
   supportPhone: string | null;
+  defaultLocale?: string;
 }
 
 export interface SessionResponse {
@@ -95,6 +97,7 @@ export interface RequestSummaryDto {
   due_at: string | null;
   expires_at: string | null;
   legal_hold: boolean;
+  locale?: string | null;
   last_opened_at: string | null;
   is_demo: boolean;
   created_at: string;
@@ -184,6 +187,7 @@ export interface RequestDetailResponse {
     due_at: string | null;
     expires_at: string | null;
     legal_hold: boolean;
+    locale?: string | null;
     last_opened_at: string | null;
     last_manual_reminder_at?: string | null;
     completed_at: string | null;
@@ -345,6 +349,7 @@ export interface SettingsResponse {
 
 export interface ClientPortalResponse {
   requiresOtp: boolean;
+  locale?: string;
   workspaceName: string;
   branding: BrandingDto;
   request: {
@@ -358,6 +363,7 @@ export interface ClientPortalResponse {
     due_at: string | null;
     completed_at?: string | null;
     purge_at?: string | null;
+    locale?: string | null;
   };
   items?: RequestItemDto[];
 }
@@ -367,10 +373,20 @@ export const IS_DEMO = import.meta.env.VITE_DEMO === "1";
 export class ApiError extends Error {
   constructor(
     message: string,
-    public readonly status: number
+    public readonly status: number,
+    public readonly code?: string,
+    public readonly params?: Record<string, string | number>,
+    public readonly locale?: string
   ) {
     super(message);
   }
+}
+
+interface ErrorPayload {
+  error?: string;
+  code?: string;
+  params?: Record<string, string | number>;
+  locale?: string;
 }
 
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -389,9 +405,15 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const data = (await res.json().catch(() => ({}))) as ErrorPayload & T;
   if (!res.ok) {
-    throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+    throw new ApiError(
+      data.error || `Request failed (${res.status})`,
+      res.status,
+      data.code || (data.error ? undefined : "REQUEST_FAILED"),
+      data.params || (data.error ? undefined : { status: res.status }),
+      data.locale
+    );
   }
   return data;
 }
@@ -406,9 +428,15 @@ export async function apiUpload<T>(url: string, formData: FormData): Promise<T> 
     credentials: "same-origin",
     body: formData,
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const data = (await res.json().catch(() => ({}))) as ErrorPayload & T;
   if (!res.ok) {
-    throw new ApiError(data.error || `Upload failed (${res.status})`, res.status);
+    throw new ApiError(
+      data.error || `Upload failed (${res.status})`,
+      res.status,
+      data.code || (data.error ? undefined : "UPLOAD_FAILED"),
+      data.params || (data.error ? undefined : { status: res.status }),
+      data.locale
+    );
   }
   return data;
 }
@@ -439,16 +467,27 @@ export function apiUploadWithProgress<T>(
       if (e.lengthComputable) onProgress(e.loaded, e.total);
     };
     xhr.onload = () => {
-      let data: { error?: string } & T;
+      let data: ErrorPayload & T;
       try {
         data = JSON.parse(xhr.responseText || "{}");
       } catch {
-        data = {} as { error?: string } & T;
+        data = {} as ErrorPayload & T;
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new ApiError(data.error || `Upload failed (${xhr.status})`, xhr.status));
+      else {
+        reject(
+          new ApiError(
+            data.error || `Upload failed (${xhr.status})`,
+            xhr.status,
+            data.code || (data.error ? undefined : "UPLOAD_FAILED"),
+            data.params || (data.error ? undefined : { status: xhr.status }),
+            data.locale
+          )
+        );
+      }
     };
-    xhr.onerror = () => reject(new ApiError("Connection lost. Check your internet and try again.", 0));
+    xhr.onerror = () =>
+      reject(new ApiError("Connection lost. Check your internet and try again.", 0, "NETWORK_LOST"));
     xhr.send(formData);
   });
 }

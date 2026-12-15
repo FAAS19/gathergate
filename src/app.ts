@@ -46,6 +46,13 @@ import {
   testDeliveryEmail,
   type RenderedEmail,
 } from "./emails/templates.js";
+import {
+  getLocalisedValidatorHint,
+  isSupportedLocale,
+  listLocales,
+  resolveLocale,
+  t,
+} from "./i18n/index.js";
 import { seedDemoWorkspace } from "./jobs/demo.js";
 import {
   dispatchOperatorTriageEvent,
@@ -262,6 +269,7 @@ function sanitizeWorkspace(ws: WorkspaceRow) {
     has_logo: Boolean(ws.logo_b64),
     support_email: ws.support_email,
     support_phone: ws.support_phone,
+    default_locale: resolveLocale(ws.default_locale),
     created_at: ws.created_at,
   };
 }
@@ -274,6 +282,7 @@ function publicBranding(ws: WorkspaceRow) {
     logoDataUrl: ws.logo_b64 && ws.logo_mime ? `data:${ws.logo_mime};base64,${ws.logo_b64}` : null,
     supportEmail: ws.support_email,
     supportPhone: ws.support_phone,
+    defaultLocale: resolveLocale(ws.default_locale),
   };
 }
 
@@ -392,14 +401,18 @@ export function createApp(deps: GatherGateAppDeps) {
   function enforceRateLimit(
     c: import("hono").Context<AppEnv>,
     checks: Array<{ key: string; bucket: RateLimitKey }>,
-    message: string
+    message: string,
+    code?: string
   ) {
     for (const check of checks) {
       const rule = limits[check.bucket];
       const res = limiter.check(`${check.bucket}:${check.key}`, rule.limit, rule.windowMs);
       if (!res.allowed) {
         c.header("Retry-After", String(res.retryAfterSeconds));
-        return c.json({ error: message, retryAfterSeconds: res.retryAfterSeconds }, 429);
+        return c.json(
+          { error: message, ...(code ? { code } : {}), retryAfterSeconds: res.retryAfterSeconds },
+          429
+        );
       }
     }
     return null;
@@ -408,7 +421,7 @@ export function createApp(deps: GatherGateAppDeps) {
   // Tiered request body limits before parsing JSON or multipart payloads.
   const uploadLimit = bodyLimit({
     maxSize: (MAX_ITEM_FILE_MB + 5) * 1024 * 1024,
-    onError: (c) => c.json({ error: "Request payload too large." }, 413),
+    onError: (c) => c.json({ error: "Request payload too large.", code: "PAYLOAD_TOO_LARGE" }, 413),
   });
   const brandingLimit = bodyLimit({
     maxSize: 512 * 1024,
@@ -416,7 +429,7 @@ export function createApp(deps: GatherGateAppDeps) {
   });
   const defaultJsonLimit = bodyLimit({
     maxSize: 256 * 1024,
-    onError: (c) => c.json({ error: "Request payload too large." }, 413),
+    onError: (c) => c.json({ error: "Request payload too large.", code: "PAYLOAD_TOO_LARGE" }, 413),
   });
   app.use("/api/*", async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "HEAD" || c.req.method === "OPTIONS") {
@@ -1086,6 +1099,7 @@ export function createApp(deps: GatherGateAppDeps) {
         due_at: r.due_at,
         expires_at: r.expires_at,
         legal_hold: r.legal_hold === 1,
+        locale: resolveLocale(r.locale, auth.workspace.default_locale),
         last_opened_at: r.last_opened_at,
         is_demo: r.is_demo === 1,
         created_at: r.created_at,
@@ -1140,6 +1154,7 @@ export function createApp(deps: GatherGateAppDeps) {
       purgeAfterDays?: number;
       dueAt?: string | null;
       expiresAt?: string | null;
+      locale?: string | null;
     };
 
     if (
@@ -1194,6 +1209,14 @@ export function createApp(deps: GatherGateAppDeps) {
     }
     const clientSubject = body.clientSubject ? String(body.clientSubject).trim() : null;
     const welcomeNote = body.welcomeNote ? String(body.welcomeNote).trim() : null;
+    let requestLocale = resolveLocale(auth.workspace.default_locale);
+    if (body.locale !== undefined && body.locale !== null && String(body.locale).trim() !== "") {
+      const candidate = String(body.locale).trim();
+      if (!isSupportedLocale(candidate)) {
+        return c.json({ error: `Unsupported locale "${candidate}".` }, 400);
+      }
+      requestLocale = candidate;
+    }
 
     const template = templateId ? store.getTemplate(auth.workspace.id, templateId) : undefined;
     if (
@@ -1247,6 +1270,7 @@ export function createApp(deps: GatherGateAppDeps) {
       purgeAfterDays,
       dueAt,
       expiresAt,
+      locale: requestLocale,
       masterKey: config.masterKey,
       actor: auth.actor,
       actorBy: auth.actorLabel,
@@ -1269,6 +1293,7 @@ export function createApp(deps: GatherGateAppDeps) {
             welcomeNote,
             dueAt,
             subject: clientSubject,
+            locale: requestLocale,
           }),
           kind: "invite",
         });
@@ -1357,6 +1382,7 @@ export function createApp(deps: GatherGateAppDeps) {
         require_otp: request.require_otp === 1,
         reminders_paused: request.reminders_paused === 1,
         legal_hold: request.legal_hold === 1,
+        locale: resolveLocale(request.locale, auth.workspace.default_locale),
         is_demo: request.is_demo === 1,
       },
       portalUrl,
@@ -1472,6 +1498,7 @@ export function createApp(deps: GatherGateAppDeps) {
         clientName: req.client_name,
         title: req.title,
         portalUrl: `${config.baseUrl}/c/${magicToken}`,
+        locale: resolveLocale(req.locale, auth.workspace.default_locale),
         outstanding: outstanding.map((i) => ({
           label: i.label,
           needsRevision: i.status === "rejected",
@@ -1526,11 +1553,12 @@ export function createApp(deps: GatherGateAppDeps) {
     if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
       return c.json({ error: "Invalid request payload." }, 400);
     }
-    const body = rawBody as { dueAt?: unknown; expiresAt?: unknown };
+    const body = rawBody as { dueAt?: unknown; expiresAt?: unknown; locale?: unknown };
     const hasDue = Object.prototype.hasOwnProperty.call(body, "dueAt");
     const hasExpires = Object.prototype.hasOwnProperty.call(body, "expiresAt");
-    if (!hasDue && !hasExpires) {
-      return c.json({ error: "Provide dueAt or expiresAt to update." }, 400);
+    const hasLocale = Object.prototype.hasOwnProperty.call(body, "locale");
+    if (!hasDue && !hasExpires && !hasLocale) {
+      return c.json({ error: "Provide dueAt, expiresAt, or locale to update." }, 400);
     }
 
     let parsedDue: string | null | undefined;
@@ -1570,6 +1598,17 @@ export function createApp(deps: GatherGateAppDeps) {
       }
     }
 
+    let parsedLocale: string | null | undefined;
+    if (hasLocale) {
+      if (body.locale === null || body.locale === "") {
+        parsedLocale = null;
+      } else if (typeof body.locale === "string" && isSupportedLocale(body.locale.trim())) {
+        parsedLocale = body.locale.trim();
+      } else {
+        return c.json({ error: "Unsupported locale." }, 400);
+      }
+    }
+
     const req = getFreshRequest(auth.workspace.id, c.req.param("id"));
     if (!req) return c.json({ error: "Not found" }, 404);
     if (req.status === "completed" || req.status === "purged" || req.status === "expired") {
@@ -1578,16 +1617,23 @@ export function createApp(deps: GatherGateAppDeps) {
 
     const nextDue = hasDue ? (parsedDue ?? null) : req.due_at;
     const nextExpires = hasExpires ? (parsedExpires ?? null) : req.expires_at;
+    const nextLocale = hasLocale ? (parsedLocale ?? null) : req.locale;
 
     store.updateRequestDates({
       workspaceId: auth.workspace.id,
       requestId: req.id,
       dueAt: hasDue ? nextDue : undefined,
       expiresAt: hasExpires ? nextExpires : undefined,
+      locale: hasLocale ? nextLocale : undefined,
       actorEmail: auth.actorLabel,
       actor: auth.actor,
     });
-    return c.json({ ok: true, due_at: nextDue, expires_at: nextExpires });
+    return c.json({
+      ok: true,
+      due_at: nextDue,
+      expires_at: nextExpires,
+      locale: resolveLocale(nextLocale, auth.workspace.default_locale),
+    });
   });
 
   app.post("/api/requests/:id/legal-hold", async (c) => {
@@ -1803,6 +1849,7 @@ export function createApp(deps: GatherGateAppDeps) {
     if (decision === "rejected") {
       const magicToken = decryptField(config.masterKey, request.token_encrypted, request.id);
       const portalUrl = `${config.baseUrl}/c/${magicToken}`;
+      const reqLocale = resolveLocale(request.locale, auth.workspace.default_locale);
       try {
         await sendEmailTracked({
           workspaceId: auth.workspace.id,
@@ -1813,8 +1860,9 @@ export function createApp(deps: GatherGateAppDeps) {
             clientName: request.client_name,
             title: request.title,
             itemLabel: item.label,
-            note: note || "Please review and re-upload.",
+            note: note || t(reqLocale, "email.revision.defaultNote"),
             portalUrl,
+            locale: reqLocale,
           }),
           kind: "revision",
           isDemo: request.is_demo === 1,
@@ -2302,6 +2350,7 @@ export function createApp(deps: GatherGateAppDeps) {
         storageBytes: store.getWorkspaceStorageBytes(auth.workspace.id),
         outboxCount: store.countOutboxEmails(auth.workspace.id),
       },
+      locales: listLocales(),
     });
   });
 
@@ -2312,6 +2361,7 @@ export function createApp(deps: GatherGateAppDeps) {
       brandColor?: string | null;
       supportEmail?: string | null;
       supportPhone?: string | null;
+      defaultLocale?: string | null;
       logoDataUrl?: string | null;
     };
 
@@ -2326,6 +2376,14 @@ export function createApp(deps: GatherGateAppDeps) {
     const supportPhone = body.supportPhone ? String(body.supportPhone).trim().slice(0, 40) : null;
     if (supportPhone && !/^[+\d][\d\s()-]{5,}$/.test(supportPhone)) {
       return c.json({ error: "Support phone may only contain digits, spaces, +, ( ) and -." }, 400);
+    }
+    let defaultLocale: string | undefined;
+    if (body.defaultLocale !== undefined) {
+      const candidate = typeof body.defaultLocale === "string" ? body.defaultLocale.trim() : "";
+      if (!isSupportedLocale(candidate)) {
+        return c.json({ error: "Unsupported default language." }, 400);
+      }
+      defaultLocale = candidate;
     }
 
     let logo: { mime: string; b64: string } | null | undefined;
@@ -2346,7 +2404,7 @@ export function createApp(deps: GatherGateAppDeps) {
       logo = { mime: detected.mime, b64: buf.toString("base64") };
     }
 
-    store.updateWorkspaceBranding(auth.workspace.id, { brandColor, supportEmail, supportPhone, logo });
+    store.updateWorkspaceBranding(auth.workspace.id, { brandColor, supportEmail, supportPhone, defaultLocale, logo });
     return c.json({ ok: true, branding: publicBranding(store.getWorkspaceById(auth.workspace.id)!) });
   });
 
@@ -3034,17 +3092,19 @@ export function createApp(deps: GatherGateAppDeps) {
   app.get("/api/client/:token", async (c) => {
     const token = c.req.param("token");
     const request = resolveClientRequest(token);
-    if (!request) return c.json({ error: "Invalid or expired checklist link." }, 404);
+    if (!request) return c.json({ error: "Invalid or expired checklist link.", code: "LINK_INVALID" }, 404);
     const workspace = store.getWorkspaceById(request.workspace_id);
-    if (!workspace) return c.json({ error: "Not found" }, 404);
+    if (!workspace) return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
+    const reqLocale = resolveLocale(request.locale, workspace.default_locale);
 
     if (request.status === "expired") {
-      return c.json({ error: "This checklist link has expired." }, 410);
+      return c.json({ error: "This checklist link has expired.", code: "LINK_EXPIRED", locale: reqLocale }, 410);
     }
 
     if (request.status === "purged") {
       return c.json({
         requiresOtp: false,
+        locale: reqLocale,
         workspaceName: workspace.name,
         branding: publicBranding(workspace),
         request: {
@@ -3052,6 +3112,7 @@ export function createApp(deps: GatherGateAppDeps) {
           title: request.title,
           status: request.status,
           purge_at: request.purge_at,
+          locale: reqLocale,
         },
         items: [],
       });
@@ -3060,6 +3121,7 @@ export function createApp(deps: GatherGateAppDeps) {
     if (!isClientVerified(c, request)) {
       return c.json({
         requiresOtp: true,
+        locale: reqLocale,
         workspaceName: workspace.name,
         branding: publicBranding(workspace),
         request: {
@@ -3069,6 +3131,7 @@ export function createApp(deps: GatherGateAppDeps) {
           maskedEmail: maskEmail(request.client_email),
           status: request.status,
           due_at: request.due_at,
+          locale: reqLocale,
         },
       });
     }
@@ -3142,7 +3205,7 @@ export function createApp(deps: GatherGateAppDeps) {
         kind: item.kind,
         required: item.required === 1,
         validator: item.validator,
-        validator_hint: getValidatorHint(item.validator) ?? null,
+        validator_hint: getLocalisedValidatorHint(item.validator, getValidatorHint(item.validator), reqLocale) ?? null,
         config: JSON.parse(item.config_json),
         status: item.status,
         currentValue,
@@ -3168,6 +3231,7 @@ export function createApp(deps: GatherGateAppDeps) {
 
     return c.json({
       requiresOtp: false,
+      locale: reqLocale,
       workspaceName: workspace.name,
       branding: publicBranding(workspace),
       request: {
@@ -3180,6 +3244,7 @@ export function createApp(deps: GatherGateAppDeps) {
         due_at: request.due_at,
         completed_at: request.completed_at,
         purge_at: request.purge_at,
+        locale: reqLocale,
       },
       items,
     });
@@ -3195,19 +3260,20 @@ export function createApp(deps: GatherGateAppDeps) {
         { bucket: "otpSendIp", key: ip },
         { bucket: "otpSendToken", key: tokenHash },
       ],
-      "Too many verification code requests. Please wait before trying again."
+      "Too many verification code requests. Please wait before trying again.",
+      "OTP_RATE_LIMIT"
     );
     if (limited) return limited;
 
     const request = resolveClientRequest(token);
     if (!request || request.status === "purged" || request.status === "expired") {
-      return c.json({ error: "Not found" }, 404);
+      return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
     }
     if (request.require_otp !== 1) {
-      return c.json({ error: "Verification code is not required for this checklist." }, 400);
+      return c.json({ error: "Verification code is not required for this checklist.", code: "OTP_NOT_REQUIRED" }, 400);
     }
     const workspace = store.getWorkspaceById(request.workspace_id);
-    if (!workspace) return c.json({ error: "Not found" }, 404);
+    if (!workspace) return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
     const { code, hash } = generateOtpCode();
     store.createOtpCode(request.id, hash, 15, nowFn());
 
@@ -3221,6 +3287,7 @@ export function createApp(deps: GatherGateAppDeps) {
           clientName: request.client_name,
           title: request.title,
           code,
+          locale: resolveLocale(request.locale, workspace.default_locale),
         }),
         kind: "otp",
         isDemo: request.is_demo === 1,
@@ -3229,7 +3296,10 @@ export function createApp(deps: GatherGateAppDeps) {
       store.logAudit(request.workspace_id, request.id, "system", "otp.send_failed", {
         error: err instanceof Error ? err.message : String(err),
       });
-      return c.json({ error: "Could not send verification code. Please try again shortly." }, 502);
+      return c.json(
+        { error: "Could not send verification code. Please try again shortly.", code: "OTP_SEND_FAILED" },
+        502
+      );
     }
     store.logAudit(request.workspace_id, request.id, "client", "otp.sent", {});
     return c.json({ ok: true, maskedEmail: maskEmail(request.client_email) });
@@ -3245,33 +3315,34 @@ export function createApp(deps: GatherGateAppDeps) {
         { bucket: "otpVerifyIp", key: ip },
         { bucket: "otpVerifyToken", key: tokenHash },
       ],
-      "Too many verification attempts. Please wait before trying again."
+      "Too many verification attempts. Please wait before trying again.",
+      "OTP_VERIFY_RATE_LIMIT"
     );
     if (limited) return limited;
 
     const request = resolveClientRequest(token);
     if (!request || request.status === "purged" || request.status === "expired") {
-      return c.json({ error: "Not found" }, 404);
+      return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
     }
     if (request.require_otp !== 1) {
-      return c.json({ error: "Verification code is not required for this checklist." }, 400);
+      return c.json({ error: "Verification code is not required for this checklist.", code: "OTP_NOT_REQUIRED" }, 400);
     }
     const body = (await c.req.json().catch(() => ({}))) as { code?: string };
     const submitted = String(body.code || "");
     const active = store.getActiveOtpCode(request.id);
 
     if (!active || active.expires_at <= new Date(nowFn()).toISOString()) {
-      return c.json({ error: "Verification code expired. Request a new code." }, 400);
+      return c.json({ error: "Verification code expired. Request a new code.", code: "OTP_EXPIRED" }, 400);
     }
     if (active.attempts >= 5) {
-      return c.json({ error: "Too many attempts. Request a new code." }, 429);
+      return c.json({ error: "Too many attempts. Request a new code.", code: "OTP_TOO_MANY_ATTEMPTS" }, 429);
     }
     if (!verifyOtpCode(submitted, active.code_hash)) {
       store.incrementOtpAttempts(active.id);
       if (active.attempts + 1 >= 5) {
-        return c.json({ error: "Too many attempts. Request a new code." }, 429);
+        return c.json({ error: "Too many attempts. Request a new code.", code: "OTP_TOO_MANY_ATTEMPTS" }, 429);
       }
-      return c.json({ error: "Incorrect 6-digit code." }, 400);
+      return c.json({ error: "Incorrect 6-digit code.", code: "OTP_INCORRECT" }, 400);
     }
 
     store.markOtpVerified(active.id);
@@ -3297,16 +3368,16 @@ export function createApp(deps: GatherGateAppDeps) {
       request.status === "completed" ||
       request.status === "expired"
     ) {
-      return c.json({ error: "Checklist is closed." }, 403);
+      return c.json({ error: "Checklist is closed.", code: "CHECKLIST_CLOSED" }, 403);
     }
     if (!isClientVerified(c, request)) {
-      return c.json({ error: "Email verification required." }, 401);
+      return c.json({ error: "Email verification required.", code: "EMAIL_VERIFICATION_REQUIRED" }, 401);
     }
 
     const item = store.getRequestItem(request.id, itemId);
-    if (!item) return c.json({ error: "Item not found" }, 404);
+    if (!item) return c.json({ error: "Item not found", code: "ITEM_NOT_FOUND" }, 404);
     if (item.status === "approved") {
-      return c.json({ error: "Approved items are locked and cannot be modified." }, 409);
+      return c.json({ error: "Approved items are locked and cannot be modified.", code: "ITEM_LOCKED" }, 409);
     }
 
     const workspace = store.getWorkspaceById(request.workspace_id)!;
@@ -3316,7 +3387,7 @@ export function createApp(deps: GatherGateAppDeps) {
       const body = (await c.req.json().catch(() => ({}))) as { checked?: boolean | string };
       const isChecked = body.checked === true || body.checked === "1" || body.checked === "true";
       if (!isChecked) {
-        return c.json({ error: "Please confirm the declaration checkbox." }, 400);
+        return c.json({ error: "Please confirm the declaration checkbox.", code: "CONFIRM_CHECKBOX_REQUIRED" }, 400);
       }
       try {
         store.saveTextOrCheckboxSubmission(
@@ -3327,7 +3398,7 @@ export function createApp(deps: GatherGateAppDeps) {
         );
       } catch (err) {
         if (err instanceof ClientWriteConflictError) {
-          return c.json({ error: err.message }, err.statusCode);
+          return c.json({ error: err.message, code: err.code }, err.statusCode);
         }
         throw err;
       }
@@ -3354,11 +3425,25 @@ export function createApp(deps: GatherGateAppDeps) {
       const rawValue = String(body.value || "");
       const maxChars = item.kind === "textarea" ? MAX_TEXTAREA_ITEM_CHARS : MAX_TEXT_ITEM_CHARS;
       if (rawValue.length > maxChars) {
-        return c.json({ error: `Value exceeds maximum length of ${maxChars} characters.` }, 400);
+        return c.json(
+          {
+            error: `Value exceeds maximum length of ${maxChars} characters.`,
+            code: "VALUE_TOO_LONG",
+            params: { maxChars },
+          },
+          400
+        );
       }
       const check = validateTextValue(item.validator, rawValue);
       if (!check.valid || !check.normalised) {
-        return c.json({ error: check.error || "Invalid value" }, 400);
+        return c.json(
+          {
+            error: check.error || "Invalid value",
+            code: check.errorCode || "INVALID_VALUE",
+            ...(check.errorParams ? { params: check.errorParams } : {}),
+          },
+          400
+        );
       }
       try {
         store.saveTextOrCheckboxSubmission(
@@ -3369,7 +3454,7 @@ export function createApp(deps: GatherGateAppDeps) {
         );
       } catch (err) {
         if (err instanceof ClientWriteConflictError) {
-          return c.json({ error: err.message }, err.statusCode);
+          return c.json({ error: err.message, code: err.code }, err.statusCode);
         }
         throw err;
       }
@@ -3407,17 +3492,18 @@ export function createApp(deps: GatherGateAppDeps) {
         { bucket: "uploadIp", key: ip },
         { bucket: "uploadToken", key: sha256Hex(token) },
       ],
-      "Too many file uploads. Please wait before trying again."
+      "Too many file uploads. Please wait before trying again.",
+      "UPLOAD_RATE_LIMIT"
     );
     if (limited) return limited;
 
     const formData = await c.req.formData().catch(() => null);
     if (!formData) {
-      return c.json({ error: "Invalid multipart upload payload." }, 400);
+      return c.json({ error: "Invalid multipart upload payload.", code: "INVALID_MULTIPART" }, 400);
     }
     const rawFiles = formData.getAll("file").filter((v): v is File => v instanceof File && v.size > 0);
     if (rawFiles.length === 0) {
-      return c.json({ error: "Please choose at least one file to upload." }, 400);
+      return c.json({ error: "Please choose at least one file to upload.", code: "NO_FILE_CHOSEN" }, 400);
     }
 
     const cfg = JSON.parse(item.config_json) as {
@@ -3427,10 +3513,17 @@ export function createApp(deps: GatherGateAppDeps) {
       slug?: string;
     };
     if (!cfg.multiple && rawFiles.length > 1) {
-      return c.json({ error: "This item only accepts one file at a time." }, 400);
+      return c.json({ error: "This item only accepts one file at a time.", code: "SINGLE_FILE_ONLY" }, 400);
     }
     if (rawFiles.length > MAX_FILES_PER_UPLOAD) {
-      return c.json({ error: `Upload up to ${MAX_FILES_PER_UPLOAD} files at a time.` }, 400);
+      return c.json(
+        {
+          error: `Upload up to ${MAX_FILES_PER_UPLOAD} files at a time.`,
+          code: "TOO_MANY_FILES",
+          params: { maxFiles: MAX_FILES_PER_UPLOAD },
+        },
+        400
+      );
     }
 
     const maxFileMb = Math.min(MAX_ITEM_FILE_MB, Math.max(1, cfg.maxFileMb ?? 20));
@@ -3448,7 +3541,11 @@ export function createApp(deps: GatherGateAppDeps) {
     for (const file of rawFiles) {
       if (file.size > maxBytes) {
         return c.json(
-          { error: `"${file.name}" exceeds max size of ${maxFileMb} MB.` },
+          {
+            error: `"${file.name}" exceeds max size of ${maxFileMb} MB.`,
+            code: "FILE_EXCEEDS_MAX_SIZE",
+            params: { name: file.name, maxMb: maxFileMb },
+          },
           400
         );
       }
@@ -3456,13 +3553,17 @@ export function createApp(deps: GatherGateAppDeps) {
         workspace.max_storage_bytes > 0 &&
         currentStorage + pendingBytes + file.size > workspace.max_storage_bytes
       ) {
-        return c.json({ error: "Workspace storage limit reached." }, 403);
+        return c.json({ error: "Workspace storage limit reached.", code: "STORAGE_LIMIT_REACHED" }, 403);
       }
 
       const buf = Buffer.from(await file.arrayBuffer());
       if (buf.byteLength > maxBytes) {
         return c.json(
-          { error: `"${file.name}" exceeds max size of ${maxFileMb} MB.` },
+          {
+            error: `"${file.name}" exceeds max size of ${maxFileMb} MB.`,
+            code: "FILE_EXCEEDS_MAX_SIZE",
+            params: { name: file.name, maxMb: maxFileMb },
+          },
           400
         );
       }
@@ -3470,13 +3571,15 @@ export function createApp(deps: GatherGateAppDeps) {
         workspace.max_storage_bytes > 0 &&
         currentStorage + pendingBytes + buf.byteLength > workspace.max_storage_bytes
       ) {
-        return c.json({ error: "Workspace storage limit reached." }, 403);
+        return c.json({ error: "Workspace storage limit reached.", code: "STORAGE_LIMIT_REACHED" }, 403);
       }
       const detected = detectFileSignature(buf, file.name);
       if (!detected || !allowedMimes.includes(detected.mime)) {
         return c.json(
           {
             error: `"${file.name}" failed file-type verification. Upload an allowed PDF, image, spreadsheet, or document.`,
+            code: "FILE_TYPE_VERIFICATION_FAILED",
+            params: { name: file.name },
           },
           400
         );
@@ -3542,7 +3645,7 @@ export function createApp(deps: GatherGateAppDeps) {
         await storage.delete(k).catch(() => {});
       }
       if (err instanceof ClientWriteConflictError) {
-        return c.json({ error: err.message }, err.statusCode);
+        return c.json({ error: err.message, code: err.code }, err.statusCode);
       }
       throw err;
     }
@@ -3581,15 +3684,15 @@ export function createApp(deps: GatherGateAppDeps) {
       request.status === "completed" ||
       request.status === "expired"
     ) {
-      return { error: c.json({ error: "Checklist is closed." }, 403) };
+      return { error: c.json({ error: "Checklist is closed.", code: "CHECKLIST_CLOSED" }, 403) };
     }
     if (!isClientVerified(c, request)) {
-      return { error: c.json({ error: "Email verification required." }, 401) };
+      return { error: c.json({ error: "Email verification required.", code: "EMAIL_VERIFICATION_REQUIRED" }, 401) };
     }
     const item = store.getRequestItem(request.id, itemId);
-    if (!item) return { error: c.json({ error: "Item not found" }, 404) };
+    if (!item) return { error: c.json({ error: "Item not found", code: "ITEM_NOT_FOUND" }, 404) };
     if (item.status === "approved") {
-      return { error: c.json({ error: "Approved items are locked and cannot be modified." }, 409) };
+      return { error: c.json({ error: "Approved items are locked and cannot be modified.", code: "ITEM_LOCKED" }, 409) };
     }
     return { request, item };
   }
@@ -3602,10 +3705,17 @@ export function createApp(deps: GatherGateAppDeps) {
     const note = String(body.note ?? "").trim();
     const notApplicable = body.notApplicable === true;
     if (note.length > MAX_CLIENT_NOTE_CHARS) {
-      return c.json({ error: `Notes are limited to ${MAX_CLIENT_NOTE_CHARS} characters.` }, 400);
+      return c.json(
+        {
+          error: `Notes are limited to ${MAX_CLIENT_NOTE_CHARS} characters.`,
+          code: "NOTE_TOO_LONG",
+          params: { maxChars: MAX_CLIENT_NOTE_CHARS },
+        },
+        400
+      );
     }
     if (notApplicable && !note) {
-      return c.json({ error: "Tell us briefly why this does not apply." }, 400);
+      return c.json({ error: "Tell us briefly why this does not apply.", code: "NA_REASON_REQUIRED" }, 400);
     }
     const prevRequestStatus = request.status;
     const wasAlreadyNa = item.client_na === 1;
@@ -3619,7 +3729,7 @@ export function createApp(deps: GatherGateAppDeps) {
       );
     } catch (err) {
       if (err instanceof ClientWriteConflictError) {
-        return c.json({ error: err.message }, err.statusCode);
+        return c.json({ error: err.message, code: err.code }, err.statusCode);
       }
       throw err;
     }
@@ -3655,15 +3765,15 @@ export function createApp(deps: GatherGateAppDeps) {
 
   app.delete("/api/client/:token/uploads/:uploadId", async (c) => {
     const request = resolveClientRequest(c.req.param("token"));
-    if (!request) return c.json({ error: "File not found" }, 404);
+    if (!request) return c.json({ error: "File not found", code: "FILE_NOT_FOUND" }, 404);
     if (request.status === "purged" || request.status === "completed" || request.status === "expired") {
-      return c.json({ error: "Checklist is closed." }, 403);
+      return c.json({ error: "Checklist is closed.", code: "CHECKLIST_CLOSED" }, 403);
     }
     if (!isClientVerified(c, request)) {
-      return c.json({ error: "Email verification required." }, 401);
+      return c.json({ error: "Email verification required.", code: "EMAIL_VERIFICATION_REQUIRED" }, 401);
     }
     const upload = store.getUploadForRequest(request.id, c.req.param("uploadId"));
-    if (!upload) return c.json({ error: "File not found" }, 404);
+    if (!upload) return c.json({ error: "File not found", code: "FILE_NOT_FOUND" }, 404);
     const resolved = resolveClientWrite(c, upload.request_item_id);
     if (resolved.error) return resolved.error;
 
@@ -3672,7 +3782,7 @@ export function createApp(deps: GatherGateAppDeps) {
       removed = store.deleteUpload(request.id, upload.id, new Date(nowFn()).toISOString());
     } catch (err) {
       if (err instanceof ClientWriteConflictError) {
-        return c.json({ error: err.message }, err.statusCode);
+        return c.json({ error: err.message, code: err.code }, err.statusCode);
       }
       throw err;
     }

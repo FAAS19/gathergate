@@ -29,10 +29,12 @@ describe("demo-validators & demo-api", () => {
     expect(validateTextValue("au_abn_mod89", "51824753557")).toEqual({
       valid: false,
       error: "Invalid ABN checksum (ATO mod-89 failed)",
+      errorCode: "validator.auAbn.checksum",
     });
     expect(validateTextValue("unknown_key", "abc")).toEqual({
       valid: false,
       error: "This field has an unknown validator. Contact the sender.",
+      errorCode: "validator.unknown",
     });
 
     const portal = await demoApiJson<ClientPortalResponse>("/api/client/demo-bas");

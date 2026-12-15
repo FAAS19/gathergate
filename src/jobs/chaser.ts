@@ -2,6 +2,7 @@ import { createEmailAdapterFromOptions, resolveWorkspaceEmail, type EmailAdapter
 import type { AppConfig } from "../config.js";
 import type { Store } from "../db/queries.js";
 import { emailBrand, reminderEmail } from "../emails/templates.js";
+import { resolveLocale } from "../i18n/index.js";
 import { decryptField } from "../security/crypto.js";
 import { resolvePublicHostname, type LookupAllFn } from "../security/ssrf.js";
 
@@ -56,6 +57,7 @@ export async function runReminderSweep(params: {
           clientName: req.client_name,
           title: req.title,
           portalUrl: `${params.baseUrl}/c/${magicToken}`,
+          locale: resolveLocale(req.locale, workspace.default_locale),
           outstanding: outstanding.map((i) => ({
             label: i.label,
             needsRevision: i.status === "rejected",

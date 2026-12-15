@@ -12,7 +12,8 @@ export class SetupAlreadyCompletedError extends Error {
 export class ClientWriteConflictError extends Error {
   constructor(
     message: string,
-    public readonly statusCode: 403 | 404 | 409
+    public readonly statusCode: 403 | 404 | 409,
+    public readonly code: "CHECKLIST_CLOSED" | "ITEM_NOT_FOUND" | "ITEM_LOCKED"
   ) {
     super(message);
   }
@@ -32,6 +33,7 @@ export interface WorkspaceRow {
   logo_b64: string | null;
   support_email: string | null;
   support_phone: string | null;
+  default_locale: string;
   email_backend: string | null;
   email_from: string | null;
   email_reply_to: string | null;
@@ -92,6 +94,7 @@ export interface RequestRow {
   overdue_notified_at: string | null;
   expires_at: string | null;
   legal_hold: number;
+  locale: string | null;
   created_at: string;
 }
 
@@ -279,14 +282,14 @@ export class Store {
       req.status === "expired" ||
       (req.is_demo === 0 && req.expires_at !== null && req.expires_at <= nowIso)
     ) {
-      throw new ClientWriteConflictError("Checklist is closed.", 403);
+      throw new ClientWriteConflictError("Checklist is closed.", 403, "CHECKLIST_CLOSED");
     }
     const item = this.getRequestItem(requestId, itemId);
     if (!item) {
-      throw new ClientWriteConflictError("Item not found", 404);
+      throw new ClientWriteConflictError("Item not found", 404, "ITEM_NOT_FOUND");
     }
     if (item.status === "approved") {
-      throw new ClientWriteConflictError("Approved items are locked and cannot be modified.", 409);
+      throw new ClientWriteConflictError("Approved items are locked and cannot be modified.", 409, "ITEM_LOCKED");
     }
     return item;
   }
@@ -498,6 +501,7 @@ export class Store {
       brandColor: string | null;
       supportEmail: string | null;
       supportPhone: string | null;
+      defaultLocale?: string;
       /** undefined keeps the current logo, null removes it. */
       logo?: { mime: string; b64: string } | null;
     }
@@ -505,6 +509,11 @@ export class Store {
     this.db
       .prepare("UPDATE workspaces SET brand_color = ?, support_email = ?, support_phone = ? WHERE id = ?")
       .run(branding.brandColor, branding.supportEmail, branding.supportPhone, workspaceId);
+    if (branding.defaultLocale !== undefined) {
+      this.db
+        .prepare("UPDATE workspaces SET default_locale = ? WHERE id = ?")
+        .run(branding.defaultLocale, workspaceId);
+    }
     if (branding.logo !== undefined) {
       this.db
         .prepare("UPDATE workspaces SET logo_mime = ?, logo_b64 = ? WHERE id = ?")
@@ -664,6 +673,7 @@ export class Store {
     expiresAt?: string | null;
     clientSubject?: string | null;
     welcomeNote?: string | null;
+    locale?: string | null;
     isDemo?: boolean;
     remindersSent?: number;
     lastOpenedAt?: string | null;
@@ -687,8 +697,8 @@ export class Store {
              token_hash, token_encrypted, require_otp, status,
              reminder_interval_days, max_reminders, reminders_sent, reminders_paused,
              next_reminder_at, purge_after_days, is_demo, due_at, expires_at, client_subject,
-             welcome_note, last_opened_at, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             welcome_note, locale, last_opened_at, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -710,6 +720,7 @@ export class Store {
           params.expiresAt || null,
           params.clientSubject?.trim() || null,
           params.welcomeNote?.trim() || null,
+          params.locale ?? null,
           params.lastOpenedAt || null,
           now
         );
@@ -747,6 +758,7 @@ export class Store {
         itemCount: params.items.length,
         requireOtp: params.requireOtp,
         isDemo: Boolean(params.isDemo),
+        ...(params.locale ? { locale: params.locale } : {}),
         ...(params.expiresAt ? { expiresAt: params.expiresAt } : {}),
         ...(params.actorBy ? { by: params.actorBy } : {}),
       });
@@ -1451,6 +1463,7 @@ export class Store {
     requestId: string;
     dueAt?: string | null;
     expiresAt?: string | null;
+    locale?: string | null;
     actorEmail: string;
     actor?: "operator" | "api_key";
   }): RequestRow | null {
@@ -1480,6 +1493,17 @@ export class Store {
         this.logAudit(params.workspaceId, params.requestId, actor, "request.expiry_updated", {
           from: req.expires_at,
           to: params.expiresAt,
+          by: params.actorEmail,
+        });
+      }
+
+      if (params.locale !== undefined) {
+        this.db
+          .prepare("UPDATE requests SET locale = ? WHERE id = ? AND workspace_id = ?")
+          .run(params.locale, params.requestId, params.workspaceId);
+        this.logAudit(params.workspaceId, params.requestId, actor, "request.locale_updated", {
+          from: req.locale,
+          to: params.locale,
           by: params.actorEmail,
         });
       }

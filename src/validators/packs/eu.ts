@@ -44,30 +44,56 @@ function checkDeVat(body: string): boolean {
 export function validateEuVat(raw: string): ValidationResult {
   const cleaned = raw.replace(/[\s.-]+/g, "").toUpperCase();
   if (cleaned.length < 4) {
-    return { valid: false, error: "EU VAT number must start with a 2-letter EU member state code" };
+    return {
+      valid: false,
+      error: "EU VAT number must start with a 2-letter EU member state code",
+      errorCode: "validator.euVat.prefix",
+    };
   }
   const country = cleaned.slice(0, 2);
   const body = cleaned.slice(2);
   const pattern = EU_VAT_PATTERNS[country];
   if (!pattern) {
-    return { valid: false, error: `Unsupported or non-EU VAT country code "${country}"` };
+    return {
+      valid: false,
+      error: `Unsupported or non-EU VAT country code "${country}"`,
+      errorCode: "validator.euVat.country",
+      errorParams: { country },
+    };
   }
   if (!pattern.test(body)) {
-    return { valid: false, error: `Invalid ${country} VAT format` };
+    return {
+      valid: false,
+      error: `Invalid ${country} VAT format`,
+      errorCode: "validator.euVat.format",
+      errorParams: { country },
+    };
   }
   if (country === "BE") {
     if (97 - (Number(body.slice(0, 8)) % 97) !== Number(body.slice(8, 10))) {
-      return { valid: false, error: "Invalid BE VAT checksum (mod-97 failed)" };
+      return {
+        valid: false,
+        error: "Invalid BE VAT checksum (mod-97 failed)",
+        errorCode: "validator.euVat.checksumBe",
+      };
     }
   } else if (country === "DE") {
     if (!checkDeVat(body)) {
-      return { valid: false, error: "Invalid DE VAT checksum (ISO 7064 mod 11,10 failed)" };
+      return {
+        valid: false,
+        error: "Invalid DE VAT checksum (ISO 7064 mod 11,10 failed)",
+        errorCode: "validator.euVat.checksumDe",
+      };
     }
   } else if (country === "FR") {
     const key = body.slice(0, 2);
     const siren = body.slice(2);
     if (/^\d{2}/.test(key) && Number(key) !== (12 + 3 * (Number(siren) % 97)) % 97) {
-      return { valid: false, error: "Invalid FR VAT checksum (mod-97 failed)" };
+      return {
+        valid: false,
+        error: "Invalid FR VAT checksum (mod-97 failed)",
+        errorCode: "validator.euVat.checksumFr",
+      };
     }
   }
   return { valid: true, normalised: `${country}${body}` };

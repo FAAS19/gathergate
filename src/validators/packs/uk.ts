@@ -3,7 +3,7 @@ import type { ValidationResult, ValidatorPack } from "./types.js";
 export function validateUkUtr(raw: string): ValidationResult {
   const digits = raw.replace(/[\s-]+/g, "");
   if (!/^\d{10}$/.test(digits)) {
-    return { valid: false, error: "UK UTR must be exactly 10 digits" };
+    return { valid: false, error: "UK UTR must be exactly 10 digits", errorCode: "validator.ukUtr.format" };
   }
   const weights = [6, 7, 8, 9, 10, 5, 4, 3, 2];
   let sum = 0;
@@ -12,7 +12,7 @@ export function validateUkUtr(raw: string): ValidationResult {
   }
   const expected = [2, 1, 9, 8, 7, 6, 5, 4, 3, 2, 1][sum % 11];
   if (Number(digits[0]) !== expected) {
-    return { valid: false, error: "Invalid UK UTR checksum (HMRC mod-11 failed)" };
+    return { valid: false, error: "Invalid UK UTR checksum (HMRC mod-11 failed)", errorCode: "validator.ukUtr.checksum" };
   }
   return { valid: true, normalised: `${digits.slice(0, 5)} ${digits.slice(5, 10)}` };
 }
@@ -20,7 +20,11 @@ export function validateUkUtr(raw: string): ValidationResult {
 export function validateUkNino(raw: string): ValidationResult {
   const cleaned = raw.replace(/[\s-]+/g, "").toUpperCase();
   if (!/^(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z]\d{6}[A-D]$/.test(cleaned)) {
-    return { valid: false, error: "Enter a valid UK National Insurance number (e.g. AA 12 34 56 C)" };
+    return {
+      valid: false,
+      error: "Enter a valid UK National Insurance number (e.g. AA 12 34 56 C)",
+      errorCode: "validator.ukNino.invalid",
+    };
   }
   return {
     valid: true,
@@ -31,7 +35,11 @@ export function validateUkNino(raw: string): ValidationResult {
 export function validateUkSortCode(raw: string): ValidationResult {
   const digits = raw.replace(/[\s-]+/g, "");
   if (!/^\d{6}$/.test(digits) || digits === "000000") {
-    return { valid: false, error: "UK Sort Code must be 6 digits and not 00-00-00" };
+    return {
+      valid: false,
+      error: "UK Sort Code must be 6 digits and not 00-00-00",
+      errorCode: "validator.ukSortCode.format",
+    };
   }
   return { valid: true, normalised: `${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4, 6)}` };
 }

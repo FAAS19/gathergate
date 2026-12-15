@@ -12,6 +12,7 @@
   "files": [
     "dist",
     "client/dist",
+    "locales",
     "skills",
     "server.json",
     "README.md",

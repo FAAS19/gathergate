@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   logo_b64 TEXT,
   support_email TEXT,
   support_phone TEXT,
+  default_locale TEXT NOT NULL DEFAULT 'en',
   notify_email_mode TEXT NOT NULL DEFAULT 'off',
   notify_email_to TEXT,
   notify_digest_hour_utc INTEGER NOT NULL DEFAULT 8,
@@ -91,6 +92,7 @@ CREATE TABLE IF NOT EXISTS requests (
   overdue_notified_at TEXT,
   expires_at TEXT,
   legal_hold INTEGER NOT NULL DEFAULT 0,
+  locale TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -400,6 +402,16 @@ const MIGRATIONS: Migration[] = [
         CREATE INDEX IF NOT EXISTS idx_operator_notifications_pending
           ON operator_notifications(workspace_id, digest_sent_at, created_at ASC);
       `);
+    },
+  },
+  {
+    version: 8,
+    name: "008_client_portal_locales",
+    up: (db) => {
+      ensureColumns(db, {
+        workspaces: [["default_locale", "TEXT NOT NULL DEFAULT 'en'"]],
+        requests: [["locale", "TEXT"]],
+      });
     },
   },
 ];

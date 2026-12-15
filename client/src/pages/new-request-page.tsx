@@ -26,6 +26,7 @@ import {
   type SessionResponse,
   type TemplateDto,
 } from "@/lib/api";
+import { listLocales } from "@/lib/i18n";
 
 export function NewRequestPage({
   session,
@@ -60,7 +61,9 @@ export function NewRequestPage({
   const [clientEmail, setClientEmail] = useState(initialClientEmail);
   const [dueAt, setDueAt] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
+  const [locale, setLocale] = useState(session.workspace?.default_locale || "en");
   const [cadence, setCadence] = useState("3");
+  const locales = useMemo(() => listLocales(), []);
   const [maxReminders, setMaxReminders] = useState("4");
   const [purgeAfterDays, setPurgeAfterDays] = useState(defaultPurgeDaysFor(false));
   const [purgeCustomized, setPurgeCustomized] = useState(false);
@@ -152,6 +155,7 @@ export function NewRequestPage({
           purgeAfterDays: Number(purgeAfterDays),
           dueAt: dueAt ? new Date(`${dueAt}T12:00:00Z`).toISOString() : null,
           expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59Z`).toISOString() : null,
+          locale,
         }),
       });
       void onSessionRefresh();
@@ -311,14 +315,31 @@ export function NewRequestPage({
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="clientSubject">Client email subject (optional)</Label>
-                  <Input
-                    id="clientSubject"
-                    placeholder={`${session.workspace?.name || "GatherGate"}: Action required - ${title || "Document checklist"}`}
-                    value={clientSubject}
-                    onChange={(e) => setClientSubject(e.target.value)}
-                  />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="clientSubject">Client email subject (optional)</Label>
+                    <Input
+                      id="clientSubject"
+                      placeholder={`${session.workspace?.name || "GatherGate"}: Action required - ${title || "Document checklist"}`}
+                      value={clientSubject}
+                      onChange={(e) => setClientSubject(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="requestLocale">Client portal & email language</Label>
+                    <Select value={locale} onValueChange={setLocale}>
+                      <SelectTrigger id="requestLocale">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {locales.map((loc) => (
+                          <SelectItem key={loc.code} value={loc.code}>
+                            {loc.nativeName === loc.name ? loc.name : `${loc.name} (${loc.nativeName})`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">

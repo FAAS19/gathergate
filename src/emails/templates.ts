@@ -1,5 +1,6 @@
 // Transactional client emails: plain-text first, table-based inline-styled HTML for broad client support.
 import type { WorkspaceRow } from "../db/queries.js";
+import { formatDueDate, getLocaleMeta, t, tPlural } from "../i18n/index.js";
 
 export interface EmailBrand {
   name: string;
@@ -64,6 +65,15 @@ export function readableTextOn(hex: string): string {
   return contrastRatio(hex, "#FFFFFF") >= contrastRatio(hex, INK) ? "#FFFFFF" : INK;
 }
 
+/** HTML-escapes the translated template first, then injects explicitly escaped/formatted HTML params. */
+function tHtml(locale: string | null | undefined, key: string, htmlParams?: Record<string, string>): string {
+  const escaped = escapeHtml(t(locale, key));
+  if (!htmlParams) return escaped;
+  return escaped.replace(/\{([A-Za-z0-9_]+)\}/g, (match, k: string) =>
+    Object.prototype.hasOwnProperty.call(htmlParams, k) ? htmlParams[k] : match
+  );
+}
+
 function layout(params: {
   brand: EmailBrand;
   preheader: string;
@@ -71,7 +81,9 @@ function layout(params: {
   bodyHtml: string;
   cta?: { label: string; url: string };
   footerHtml?: string;
+  locale?: string | null;
 }): string {
+  const meta = getLocaleMeta(params.locale);
   const accent = isHexColor(params.brand.color) ? params.brand.color : DEFAULT_ACCENT;
   const onAccent = readableTextOn(accent);
   const name = escapeHtml(params.brand.name);
@@ -84,18 +96,22 @@ function layout(params: {
           <a href="${escapeHtml(params.cta.url)}" style="display:inline-block;padding:12px 22px;font-size:15px;font-weight:600;color:${onAccent};text-decoration:none;border-radius:8px;">${escapeHtml(params.cta.label)}</a>
         </td></tr>
       </table>
-      <p style="margin:12px 0 0;font-size:12px;line-height:18px;color:${MUTED};">Button not working? Paste this link into your browser:<br><a href="${escapeHtml(params.cta.url)}" style="color:${MUTED};word-break:break-all;">${escapeHtml(params.cta.url)}</a></p>`
+      <p style="margin:12px 0 0;font-size:12px;line-height:18px;color:${MUTED};">${escapeHtml(t(meta.code, "email.layout.buttonFallback"))}<br><a href="${escapeHtml(params.cta.url)}" style="color:${MUTED};word-break:break-all;">${escapeHtml(params.cta.url)}</a></p>`
     : "";
   const support = [params.brand.supportEmail, params.brand.supportPhone].filter(Boolean).map((v) => escapeHtml(v!));
+  const supportOr = escapeHtml(t(meta.code, "email.layout.supportOr"));
   const supportLine = support.length
-    ? `Questions? Contact ${name} at ${support.join(" or ")}.`
-    : `Questions? Reply to ${name} directly.`;
+    ? tHtml(meta.code, "email.layout.supportWithContacts", {
+        brand: name,
+        contacts: support.join(supportOr),
+      })
+    : tHtml(meta.code, "email.layout.supportDirect", { brand: name });
   const footer =
     params.footerHtml ??
-    `${supportLine}<br>No account or password needed. Files are encrypted when they arrive.`;
+    `${supportLine}<br>${escapeHtml(t(meta.code, "email.layout.footerNote"))}`;
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${escapeHtml(meta.bcp47)}" dir="${meta.dir}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(params.heading)}</title></head>
 <body style="margin:0;padding:0;background:${CANVAS};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
 <span style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(params.preheader)}</span>
@@ -120,11 +136,8 @@ function layout(params: {
 
 const p = (html: string) => `<p style="margin:0 0 14px;font-size:15px;line-height:24px;color:${INK};">${html}</p>`;
 
-function formatDue(dueAt: string | null | undefined): string | null {
-  if (!dueAt) return null;
-  const d = new Date(dueAt);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+function formatDue(dueAt: string | null | undefined, locale?: string | null): string | null {
+  return formatDueDate(dueAt, locale);
 }
 
 export function inviteEmail(params: {
@@ -136,56 +149,67 @@ export function inviteEmail(params: {
   welcomeNote?: string | null;
   dueAt?: string | null;
   subject?: string | null;
+  locale?: string | null;
 }): RenderedEmail {
-  const due = formatDue(params.dueAt);
-  const subject = params.subject || `${params.brand.name} needs a few documents from you`;
-  const items = `${params.itemCount} item${params.itemCount === 1 ? "" : "s"}`;
+  const locale = params.locale;
+  const due = formatDue(params.dueAt, locale);
+  const subject = params.subject || t(locale, "email.invite.defaultSubject", { brand: params.brand.name });
+  const items = tPlural(locale, "email.common.itemCount", params.itemCount);
   const text = [
-    `Hi ${params.clientName},`,
+    t(locale, "email.common.greeting", { clientName: params.clientName }),
     "",
-    `${params.brand.name} has asked for ${items} for "${params.title}".`,
+    t(locale, "email.invite.textIntro", { brand: params.brand.name, items, title: params.title }),
     ...(params.welcomeNote ? ["", params.welcomeNote] : []),
-    ...(due ? ["", `Please complete it by ${due}.`] : []),
+    ...(due ? ["", t(locale, "email.invite.dueLine", { due })] : []),
     "",
-    "Open your secure checklist (no account or password needed):",
+    t(locale, "email.common.openChecklistText"),
     params.portalUrl,
   ].join("\n");
   const html = layout({
     brand: params.brand,
-    preheader: `${items} requested for ${params.title}`,
+    locale,
+    preheader: t(locale, "email.invite.preheader", { items, title: params.title }),
     heading: params.title,
     bodyHtml: [
-      p(`Hi ${escapeHtml(params.clientName)},`),
-      p(`${escapeHtml(params.brand.name)} has asked for ${items}. Upload everything in one place, at your own pace. Your progress saves as you go.`),
+      p(tHtml(locale, "email.common.greeting", { clientName: escapeHtml(params.clientName) })),
+      p(tHtml(locale, "email.invite.htmlIntro", { brand: escapeHtml(params.brand.name), items: escapeHtml(items) })),
       params.welcomeNote
         ? `<p style="margin:0 0 14px;padding:12px 14px;border-left:3px solid ${HAIRLINE};font-size:14px;line-height:22px;color:${MUTED};white-space:pre-line;">${escapeHtml(params.welcomeNote)}</p>`
         : "",
-      due ? p(`Please complete it by <strong>${escapeHtml(due)}</strong>.`) : "",
+      due ? p(tHtml(locale, "email.invite.dueLine", { due: `<strong>${escapeHtml(due)}</strong>` })) : "",
     ].join(""),
-    cta: { label: "Open checklist", url: params.portalUrl },
+    cta: { label: t(locale, "email.invite.cta"), url: params.portalUrl },
   });
   return { subject, text, html };
 }
 
-export function otpEmail(params: { brand: EmailBrand; clientName: string; title: string; code: string }): RenderedEmail {
-  const subject = `${params.code} is your verification code`;
+export function otpEmail(params: {
+  brand: EmailBrand;
+  clientName: string;
+  title: string;
+  code: string;
+  locale?: string | null;
+}): RenderedEmail {
+  const locale = params.locale;
+  const subject = t(locale, "email.otp.subject", { code: params.code });
   const text = [
-    `Hi ${params.clientName},`,
+    t(locale, "email.common.greeting", { clientName: params.clientName }),
     "",
-    `Use this code to open "${params.title}" from ${params.brand.name}:`,
+    t(locale, "email.otp.textIntro", { title: params.title, brand: params.brand.name }),
     "",
     params.code,
     "",
-    "It expires in 15 minutes. If you did not request it, you can ignore this email.",
+    t(locale, "email.otp.expiryNote"),
   ].join("\n");
   const html = layout({
     brand: params.brand,
-    preheader: `Your code is ${params.code}`,
-    heading: "Your verification code",
+    locale,
+    preheader: t(locale, "email.otp.preheader", { code: params.code }),
+    heading: t(locale, "email.otp.heading"),
     bodyHtml: [
-      p(`Use this code to open <strong>${escapeHtml(params.title)}</strong>.`),
+      p(tHtml(locale, "email.otp.htmlIntro", { title: `<strong>${escapeHtml(params.title)}</strong>` })),
       `<p style="margin:20px 0;font-family:'SFMono-Regular',Menlo,Consolas,monospace;font-size:30px;line-height:36px;font-weight:600;letter-spacing:8px;color:${INK};">${escapeHtml(params.code)}</p>`,
-      p(`<span style="color:${MUTED};font-size:13px;">It expires in 15 minutes. If you did not request it, you can ignore this email.</span>`),
+      p(`<span style="color:${MUTED};font-size:13px;">${escapeHtml(t(locale, "email.otp.expiryNote"))}</span>`),
     ].join(""),
   });
   return { subject, text, html };
@@ -198,29 +222,41 @@ export function revisionEmail(params: {
   itemLabel: string;
   note: string;
   portalUrl: string;
+  locale?: string | null;
 }): RenderedEmail {
-  const subject = `One item needs another look: ${params.itemLabel}`;
+  const locale = params.locale;
+  const subject = t(locale, "email.revision.subject", { itemLabel: params.itemLabel });
   const text = [
-    `Hi ${params.clientName},`,
+    t(locale, "email.common.greeting", { clientName: params.clientName }),
     "",
-    `${params.brand.name} reviewed "${params.itemLabel}" on "${params.title}" and asked for an update:`,
+    t(locale, "email.revision.textIntro", {
+      brand: params.brand.name,
+      itemLabel: params.itemLabel,
+      title: params.title,
+    }),
     "",
     params.note,
     "",
-    "Everything else you sent is saved. Open your checklist to update this item:",
+    t(locale, "email.revision.textClosing"),
     params.portalUrl,
   ].join("\n");
   const html = layout({
     brand: params.brand,
-    preheader: `Update needed for ${params.itemLabel}`,
-    heading: "One item needs another look",
+    locale,
+    preheader: t(locale, "email.revision.preheader", { itemLabel: params.itemLabel }),
+    heading: t(locale, "email.revision.heading"),
     bodyHtml: [
-      p(`Hi ${escapeHtml(params.clientName)},`),
-      p(`${escapeHtml(params.brand.name)} reviewed <strong>${escapeHtml(params.itemLabel)}</strong> and asked for an update:`),
+      p(tHtml(locale, "email.common.greeting", { clientName: escapeHtml(params.clientName) })),
+      p(
+        tHtml(locale, "email.revision.htmlIntro", {
+          brand: escapeHtml(params.brand.name),
+          itemLabel: `<strong>${escapeHtml(params.itemLabel)}</strong>`,
+        })
+      ),
       `<p style="margin:0 0 14px;padding:12px 14px;background:#FFF8EB;border:1px solid #F5D9A8;border-radius:8px;font-size:14px;line-height:22px;color:${INK};white-space:pre-line;">${escapeHtml(params.note)}</p>`,
-      p("Everything else you sent is saved."),
+      p(escapeHtml(t(locale, "email.revision.htmlClosing"))),
     ].join(""),
-    cta: { label: "Update item", url: params.portalUrl },
+    cta: { label: t(locale, "email.revision.cta"), url: params.portalUrl },
   });
   return { subject, text, html };
 }
@@ -231,38 +267,49 @@ export function reminderEmail(params: {
   title: string;
   portalUrl: string;
   outstanding: Array<{ label: string; needsRevision: boolean; note?: string | null }>;
+  locale?: string | null;
 }): RenderedEmail {
+  const locale = params.locale;
   const count = params.outstanding.length;
-  const subject = `Reminder: ${count} item${count === 1 ? "" : "s"} left for ${params.title}`;
+  const subject = tPlural(locale, "email.reminder.subject", count, { title: params.title });
+  const needsUpdateText = t(locale, "email.reminder.needsUpdateText");
+  const needsUpdateHtml = escapeHtml(t(locale, "email.reminder.needsUpdateHtml"));
   const text = [
-    `Hi ${params.clientName},`,
+    t(locale, "email.common.greeting", { clientName: params.clientName }),
     "",
-    `A quick reminder from ${params.brand.name}. Still needed for "${params.title}":`,
+    t(locale, "email.reminder.textIntro", { brand: params.brand.name, title: params.title }),
     "",
     ...params.outstanding.map(
-      (i) => `  - ${i.label}${i.needsRevision ? " (needs update)" : ""}${i.note ? `: ${i.note}` : ""}`
+      (i) => `  - ${i.label}${i.needsRevision ? ` ${needsUpdateText}` : ""}${i.note ? `: ${i.note}` : ""}`
     ),
     "",
-    "Open your secure checklist (no account or password needed):",
+    t(locale, "email.common.openChecklistText"),
     params.portalUrl,
   ].join("\n");
   const rows = params.outstanding
     .map(
       (i) => `<tr><td style="padding:10px 0;border-top:1px solid ${HAIRLINE};font-size:14px;line-height:20px;color:${INK};">
-        ${escapeHtml(i.label)}${i.needsRevision ? ` <span style="color:#B45309;font-size:12px;font-weight:600;">Needs update</span>` : ""}
+        ${escapeHtml(i.label)}${i.needsRevision ? ` <span style="color:#B45309;font-size:12px;font-weight:600;">${needsUpdateHtml}</span>` : ""}
         ${i.note ? `<br><span style="color:${MUTED};font-size:13px;">${escapeHtml(i.note)}</span>` : ""}
       </td></tr>`
     )
     .join("");
   const html = layout({
     brand: params.brand,
-    preheader: `${count} item${count === 1 ? "" : "s"} still needed`,
-    heading: `${count} item${count === 1 ? "" : "s"} left`,
+    locale,
+    preheader: tPlural(locale, "email.reminder.preheader", count),
+    heading: tPlural(locale, "email.reminder.heading", count),
     bodyHtml: [
-      p(`Hi ${escapeHtml(params.clientName)}, a quick reminder from ${escapeHtml(params.brand.name)}. Still needed for <strong>${escapeHtml(params.title)}</strong>:`),
+      p(
+        tHtml(locale, "email.reminder.htmlIntro", {
+          clientName: escapeHtml(params.clientName),
+          brand: escapeHtml(params.brand.name),
+          title: `<strong>${escapeHtml(params.title)}</strong>`,
+        })
+      ),
       `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 0;border-bottom:1px solid ${HAIRLINE};">${rows}</table>`,
     ].join(""),
-    cta: { label: "Continue checklist", url: params.portalUrl },
+    cta: { label: t(locale, "email.reminder.cta"), url: params.portalUrl },
   });
   return { subject, text, html };
 }

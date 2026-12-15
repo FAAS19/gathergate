@@ -10,6 +10,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
+      "@locales": path.resolve(import.meta.dirname, "../locales"),
     },
   },
   build: {
@@ -23,6 +24,9 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    fs: {
+      allow: [path.resolve(import.meta.dirname, "..")],
+    },
     proxy: {
       "/api": {
         target: "http://127.0.0.1:3080",

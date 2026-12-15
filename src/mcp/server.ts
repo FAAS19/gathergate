@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { AppConfig } from "../config.js";
 import type { ApiKeyRow, RequestRow, Store, WorkspaceRow } from "../db/queries.js";
 import { emailBrand, inviteEmail, reminderEmail, type RenderedEmail } from "../emails/templates.js";
+import { isSupportedLocale, listLocales, resolveLocale } from "../i18n/index.js";
 import type { ApiKeyScope } from "../security/auth.js";
 import { decryptField } from "../security/crypto.js";
 import type { TemplateItemSpec } from "../templates/presets.js";
@@ -138,6 +139,7 @@ const REQUEST_SUMMARY_SCHEMA: Record<string, unknown> = {
     due_at: { anyOf: [{ type: "string" }, { type: "null" }] },
     expires_at: { anyOf: [{ type: "string" }, { type: "null" }] },
     legal_hold: { type: "boolean" },
+    locale: { anyOf: [{ type: "string" }, { type: "null" }] },
     created_at: { type: "string" },
     last_opened_at: { anyOf: [{ type: "string" }, { type: "null" }] },
     reminders_sent: { type: "integer" },
@@ -419,6 +421,11 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           maxLength: 2000,
           description: "Optional personalised note shown at the top of the client checklist (max 2000 chars).",
         },
+        locale: {
+          type: "string",
+          enum: listLocales().map((l) => l.code),
+          description: "Optional client portal and email language code (defaults to workspace default language).",
+        },
       },
     },
     outputSchema: {
@@ -430,6 +437,7 @@ export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
         status: { type: "string" },
         item_count: { type: "integer" },
         require_otp: { type: "boolean" },
+        locale: { type: "string" },
         due_at: { anyOf: [{ type: "string" }, { type: "null" }] },
         expires_at: { anyOf: [{ type: "string" }, { type: "null" }] },
         invite_sent: { type: "boolean" },
@@ -637,6 +645,7 @@ function serializeRequestSummary(
     due_at: row.due_at,
     expires_at: row.expires_at,
     legal_hold: row.legal_hold === 1,
+    locale: row.locale,
     created_at: row.created_at,
     last_opened_at: row.last_opened_at,
     reminders_sent: row.reminders_sent,
@@ -1162,6 +1171,7 @@ async function executeMcpTool(
       due_at: req.due_at,
       expires_at: req.expires_at,
       legal_hold: req.legal_hold === 1,
+      locale: resolveLocale(req.locale, auth.workspace.default_locale),
       created_at: req.created_at,
       last_opened_at: req.last_opened_at,
       reminders_sent: req.reminders_sent,
@@ -1305,6 +1315,13 @@ async function executeMcpTool(
     if (args.send_invite !== undefined && typeof args.send_invite !== "boolean") {
       return toolErr("send_invite must be a boolean.");
     }
+    let requestLocale = resolveLocale(auth.workspace.default_locale);
+    if (args.locale !== undefined && args.locale !== null && args.locale !== "") {
+      if (typeof args.locale !== "string" || !isSupportedLocale(args.locale.trim())) {
+        return toolErr("Unsupported locale.");
+      }
+      requestLocale = args.locale.trim();
+    }
     const hasSensitive = items.some((i) => SENSITIVE_VALIDATORS.has(i.validator));
     const requireOtp = args.require_otp !== undefined ? args.require_otp : hasSensitive;
     const sendInvite = args.send_invite !== false;
@@ -1326,6 +1343,7 @@ async function executeMcpTool(
       purgeAfterDays,
       dueAt,
       expiresAt,
+      locale: requestLocale,
       masterKey: config.masterKey,
       actor: "api_key",
       actorBy: actorLabel,
@@ -1351,6 +1369,7 @@ async function executeMcpTool(
             welcomeNote,
             dueAt,
             subject: null,
+            locale: requestLocale,
           }),
           kind: "invite",
         });
@@ -1382,6 +1401,7 @@ async function executeMcpTool(
       status: request.status,
       item_count: items.length,
       require_otp: requireOtp,
+      locale: requestLocale,
       due_at: dueAt,
       expires_at: expiresAt,
       invite_sent: inviteSent,
@@ -1440,6 +1460,7 @@ async function executeMcpTool(
         clientName: req.client_name,
         title: req.title,
         portalUrl: `${config.baseUrl}/c/${magicToken}`,
+        locale: resolveLocale(req.locale, auth.workspace.default_locale),
         outstanding: outstanding.map((i) => ({
           label: i.label,
           needsRevision: i.status === "rejected",

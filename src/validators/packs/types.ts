@@ -2,6 +2,8 @@ export interface ValidationResult {
   valid: boolean;
   normalised?: string;
   error?: string;
+  errorCode?: string;
+  errorParams?: Record<string, string | number>;
 }
 
 export interface ValidatorDef {

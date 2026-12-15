@@ -2,7 +2,8 @@ import { useState } from "react";
 import { ArrowCounterClockwise, ChatText, CircleNotch } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { apiJson, ApiError, type RequestItemDto } from "@/lib/api";
+import { apiJson, type RequestItemDto } from "@/lib/api";
+import { usePortalI18n } from "@/lib/i18n";
 
 type Editing = null | "note" | "na";
 
@@ -18,6 +19,7 @@ export function ItemNote({
   locked: boolean;
   onChanged: () => Promise<void>;
 }) {
+  const { t, translateApiError } = usePortalI18n();
   const [editing, setEditing] = useState<Editing>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -34,7 +36,7 @@ export function ItemNote({
       setEditing(null);
       await onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not save. Try again.");
+      setError(translateApiError(err, "portal.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -52,7 +54,7 @@ export function ItemNote({
     return (
       <div className="space-y-2 rounded-lg bg-muted/60 p-3 animate-in fade-in slide-in-from-top-1 duration-200 motion-reduce:animate-none">
         <label htmlFor={fieldId} className="text-sm font-medium">
-          {isNa ? "Why doesn't this apply to you?" : `Note for ${item.label}`}
+          {isNa ? t("portal.note.naLabel") : t("portal.note.noteLabel", { label: item.label })}
         </label>
         <Textarea
           id={fieldId}
@@ -60,7 +62,7 @@ export function ItemNote({
           rows={2}
           maxLength={1000}
           value={draft}
-          placeholder={isNa ? "For example: I didn't have private health cover this year" : "For example: Waiting on my bank, will upload Friday"}
+          placeholder={isNa ? t("portal.note.naPlaceholder") : t("portal.note.notePlaceholder")}
           onChange={(e) => setDraft(e.target.value)}
           className="bg-background"
         />
@@ -71,11 +73,11 @@ export function ItemNote({
         )}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(null)} disabled={saving}>
-            Cancel
+            {t("portal.note.cancel")}
           </Button>
           <Button type="button" size="sm" onClick={() => save(draft.trim(), isNa)} disabled={saving || (isNa && !draft.trim())}>
             {saving && <CircleNotch className="size-3.5 animate-spin" />}
-            {isNa ? "Mark as not applicable" : "Save note"}
+            {isNa ? t("portal.note.markNaButton") : t("portal.note.saveButton")}
           </Button>
         </div>
       </div>
@@ -86,12 +88,12 @@ export function ItemNote({
     return (
       <div className="flex items-start justify-between gap-3 rounded-lg bg-muted/60 px-3 py-2.5 text-sm">
         <p>
-          <span className="font-medium">Marked as not applicable.</span>{" "}
+          <span className="font-medium">{t("portal.note.markedNa")}</span>{" "}
           <span className="text-muted-foreground">{item.client_note}</span>
         </p>
         {!locked && (
           <Button type="button" variant="ghost" size="sm" className="-my-1 shrink-0" onClick={() => save("", false)} disabled={saving}>
-            {saving ? <CircleNotch className="size-3.5 animate-spin" /> : <ArrowCounterClockwise className="size-3.5" />} Undo
+            {saving ? <CircleNotch className="size-3.5 animate-spin" /> : <ArrowCounterClockwise className="size-3.5" />} {t("portal.note.undo")}
           </Button>
         )}
       </div>
@@ -114,7 +116,7 @@ export function ItemNote({
             className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
           >
             <ChatText className="size-3.5" aria-hidden="true" />
-            {item.client_note ? "Edit note" : "Add a note"}
+            {item.client_note ? t("portal.note.edit") : t("portal.note.add")}
           </button>
           {item.status !== "submitted" && (
             <button
@@ -122,7 +124,7 @@ export function ItemNote({
               onClick={() => start("na")}
               className="cursor-pointer text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
             >
-              This doesn't apply to me
+              {t("portal.note.doesNotApply")}
             </button>
           )}
         </div>

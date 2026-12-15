@@ -5,6 +5,7 @@ WORKDIR /app/client
 COPY client/package.json client/package-lock.json* ./
 RUN npm ci
 COPY client ./
+COPY locales /app/locales
 RUN npm run build
 
 FROM node:24-alpine AS server-build
@@ -28,6 +29,7 @@ COPY --from=server-build --chown=node:node /app/node_modules ./node_modules
 COPY --from=server-build --chown=node:node /app/dist ./dist
 COPY --from=client-build --chown=node:node /app/client/dist ./client/dist
 COPY --from=server-build --chown=node:node /app/package.json ./package.json
+COPY --chown=node:node locales ./locales
 COPY --chown=node:node skills ./skills
 COPY --chown=node:node server.json ./server.json
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

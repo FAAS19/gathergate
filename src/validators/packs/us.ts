@@ -17,11 +17,11 @@ function isValidEinPrefix(prefix: number): boolean {
 export function validateUsEin(raw: string): ValidationResult {
   const digits = raw.replace(/[\s-]+/g, "");
   if (!/^\d{9}$/.test(digits)) {
-    return { valid: false, error: "IRS EIN must be exactly 9 digits (XX-XXXXXXX)" };
+    return { valid: false, error: "IRS EIN must be exactly 9 digits (XX-XXXXXXX)", errorCode: "validator.usEin.format" };
   }
   const prefix = Number(digits.slice(0, 2));
   if (!isValidEinPrefix(prefix)) {
-    return { valid: false, error: "Invalid IRS EIN prefix" };
+    return { valid: false, error: "Invalid IRS EIN prefix", errorCode: "validator.usEin.prefix" };
   }
   return { valid: true, normalised: `${digits.slice(0, 2)}-${digits.slice(2, 9)}` };
 }
@@ -38,16 +38,28 @@ function isValidAbaPrefix(prefix: number): boolean {
 export function validateUsRoutingAba(raw: string): ValidationResult {
   const digits = raw.replace(/[\s-]+/g, "");
   if (!/^\d{9}$/.test(digits)) {
-    return { valid: false, error: "ABA routing number must be exactly 9 digits" };
+    return {
+      valid: false,
+      error: "ABA routing number must be exactly 9 digits",
+      errorCode: "validator.usRoutingAba.format",
+    };
   }
   const prefix = Number(digits.slice(0, 2));
   if (!isValidAbaPrefix(prefix)) {
-    return { valid: false, error: "Invalid ABA routing number Federal Reserve prefix" };
+    return {
+      valid: false,
+      error: "Invalid ABA routing number Federal Reserve prefix",
+      errorCode: "validator.usRoutingAba.prefix",
+    };
   }
   const d = digits.split("").map(Number);
   const checksum = 3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + (d[2] + d[5] + d[8]);
   if (checksum % 10 !== 0) {
-    return { valid: false, error: "Invalid ABA routing number checksum (mod-10 failed)" };
+    return {
+      valid: false,
+      error: "Invalid ABA routing number checksum (mod-10 failed)",
+      errorCode: "validator.usRoutingAba.checksum",
+    };
   }
   return { valid: true, normalised: digits };
 }
@@ -55,13 +67,17 @@ export function validateUsRoutingAba(raw: string): ValidationResult {
 export function validateUsSsn(raw: string): ValidationResult {
   const digits = raw.replace(/[\s-]+/g, "");
   if (!/^\d{9}$/.test(digits)) {
-    return { valid: false, error: "US SSN must be exactly 9 digits" };
+    return { valid: false, error: "US SSN must be exactly 9 digits", errorCode: "validator.usSsn.format" };
   }
   const area = Number(digits.slice(0, 3));
   const group = digits.slice(3, 5);
   const serial = digits.slice(5, 9);
   if (area === 0 || area === 666 || area >= 900 || group === "00" || serial === "0000") {
-    return { valid: false, error: "Invalid US SSN (violates SSA area, group, or serial rules)" };
+    return {
+      valid: false,
+      error: "Invalid US SSN (violates SSA area, group, or serial rules)",
+      errorCode: "validator.usSsn.invalid",
+    };
   }
   return { valid: true, normalised: `${digits.slice(0, 3)}-${group}-${serial}` };
 }
