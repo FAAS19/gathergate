@@ -40,5 +40,12 @@
     "nativeName": "简体中文",
     "bcp47": "zh-Hans",
     "dir": "ltr"
+  },
+  {
+    "code": "fi",
+    "name": "Finnish",
+    "nativeName": "Suomi",
+    "bcp47": "fi-FI",
+    "dir": "ltr"
   }
 ]

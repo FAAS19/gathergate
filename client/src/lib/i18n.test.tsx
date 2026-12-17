@@ -37,7 +37,7 @@ function Probe() {
 describe("client i18n helper", () => {
   it("exposes supported locales and formats greeting names safely across Latin and CJK scripts", () => {
     const codes = listLocales().map((l) => l.code);
-    expect(codes).toEqual(["en", "de", "fr", "es", "nl", "zh-Hans"]);
+    expect(codes).toEqual(["en", "de", "fr", "es", "nl", "zh-Hans", "fi"]);
     expect(formatGreetingName("Sarah Chen")).toBe("Sarah");
     expect(formatGreetingName("张伟")).toBe("张伟");
     expect(formatGreetingName("山田 太郎")).toBe("山田 太郎");
