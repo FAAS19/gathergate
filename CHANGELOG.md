@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-17
+
+### Added
+- **Multilingual Client Portal, Emails & Validation (`locales/`, #76, #83):** Added zero-dependency flat JSON client localisation (`locales/en.json` + `locales/manifest.json`) with append-only SQLite migration `008_client_portal_locales` (`workspaces.default_locale` and per-request `requests.locale`), audited workspace default and per-request language pickers in Settings, New Request, Request Detail, and MCP `create_request`, localised HTML and plain-text client emails (invite, OTP, revision, reminder) with safe HTML escaping and `<html lang dir>`, structured client API error codes (`code` + `params`) with backwards-compatible English `error` fallbacks, localised validator errors and prose hints, lazy Vite chunk code-splitting, interactive browser demo parity, and strict key/placeholder/HTML-safety parity tests.
+- **Six Client Locales Out of the Box (#76, #85, #89):** Added German (`de`), French (`fr`), Spanish (`es`), Dutch (`nl`), Simplified Chinese (`zh-Hans`), and Finnish (`fi`, contributed by `@Auditris`) alongside English (`en`), covering all 209 client-facing keys with locale-aware date and plural formatting via `Intl.DateTimeFormat` and `Intl.PluralRules`.
+- **Umbrel Community App Store Links (#77):** Linked the self-hosted Umbrel Community App Store (`FAAS19/gathergate-umbrel-store`) in `README.md` and `docs/src/content/docs/deployment/one-click-templates.mdx`.
+
+### Fixed
+- **Deterministic Request Status Clock (#78):** Injected a clock helper into `Store` for deterministic `recomputeRequestStatus` timestamp handling and test stability.
+
 ## [1.4.0] - 2026-12-04
 
 ### Added

@@ -2,7 +2,7 @@ manifestVersion: 1
 id: gathergate
 category: files
 name: GatherGate
-version: "1.4.0"
+version: "1.5.0"
 tagline: Self-hosted magic-link client document checklist and encrypted intake vault
 description: >-
   GatherGate is an open-source, self-hosted client document collection portal,
@@ -24,9 +24,10 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 releaseNotes: >-
-  v1.4.0 adds operator triage notifications (instant email alerts, scheduled UTC
-  daily digest, and single-field Slack, Microsoft Teams, or Mattermost incoming
-  webhooks encrypted at rest and SSRF-validated) alongside security alert fixes
-  including cross-spawn 7.1.2 and CodeQL hardening.
+  v1.5.0 adds zero-dependency multilingual client support across the client
+  portal, all four client emails (invite, OTP, revision, reminder), client API
+  errors, and validator messages in 7 languages (English, German, French,
+  Spanish, Dutch, Simplified Chinese, and Finnish) with workspace defaults,
+  per-request overrides, and SQLite migration 008.
 submitter: TensorForge
 submission: https://github.com/FAAS19/gathergate
