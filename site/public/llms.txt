@@ -10,6 +10,7 @@
 - [Full Compiled Docs (llms-full.txt)](https://gathergate.app/docs/llms-full.txt): Single-file agent reference for the full documentation set.
 - [AI Agents & MCP Guide (Markdown)](https://gathergate.app/docs/guides/ai-agents.md): Per-page raw Markdown (append `.md` to any docs slug).
 - [1-Click Self-Hosted Deploy Templates (Markdown)](https://gathergate.app/docs/deployment/one-click-templates.md): Render (`render.yaml`), Coolify, Dokploy, Railway, Umbrel, CasaOS, and Fly.io manifests.
+- [Client Languages & Localisation (Markdown)](https://gathergate.app/docs/guides/client-languages.md): 7 built-in client languages (`en`, `de`, `fr`, `es`, `nl`, `zh-Hans`, `fi`) across portals, emails, and validators.
 - [Interactive Browser Demo](https://gathergate.app/demo/#/): Full client portal and operator review console in the browser (no server required).
 - [Source Repository](https://github.com/FAAS19/gathergate): MIT-licenced source code, Dockerfiles, and Playwright test suite.
 - [Official MCP Registry (`app.gathergate/gathergate`)](https://registry.modelcontextprotocol.io/v0.1/servers?search=gathergate): Live Official MCP Registry listing backed by `server.json` and `smithery.yaml`.

@@ -600,6 +600,7 @@ test("Astro Starlight docs render cleanly under /docs/ with search, navigation, 
     ["/docs/guides/ai-agents.md", "skill://gathergate/SKILL.md"],
     ["/docs/deployment/one-click-templates.md", "ghcr.io/faas19/gathergate:latest"],
     ["/docs/guides/webhooks.md", "X-GatherGate-Delivery"],
+    ["/docs/guides/client-languages.md", "locales/manifest.json"],
   ] as const) {
     const mdRes = await page.request.get(`${baseUrl}${mdPath}`);
     expect(mdRes.status(), `Expected 200 for ${mdPath}`).toBe(200);

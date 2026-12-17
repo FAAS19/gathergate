@@ -193,9 +193,9 @@ export function WalkthroughSection({ isDark }: WalkthroughSectionProps) {
 
               <div className="mt-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <p className="max-w-[65ch] text-sm leading-relaxed text-[var(--ink-muted)]">
-                  Passwordless links let clients drag files into checklist
-                  slots, auto-save progress, and see requested revisions pinned
-                  first.
+                  Passwordless links in 7 client languages let clients drag
+                  files into checklist slots, auto-save progress, and see
+                  requested revisions pinned first.
                 </p>
                 <a
                   href="./demo/#/c/demo-bas"

@@ -62,9 +62,9 @@ Validator packs live in `src/validators/packs/` (for example `src/validators/pac
 Client-facing copy (client portal UI, client emails, client API errors, and validator messages/hints) lives in flat JSON files under `locales/`:
 
 1. Copy `locales/en.json` to `locales/<code>.json` using a BCP 47 language code (for example `fi.json`, `de.json`, `fr.json`, `es.json`, `nl.json`, or `zh-Hans.json`).
-2. Translate every value while keeping keys and `{placeholder}` tokens exact. Do not put raw HTML tags in translation strings.
+2. Translate every value while keeping keys and `{placeholder}` tokens exact. Do not put raw HTML tags or em-dashes (`U+2014`) in translation strings, and use RFC 2606 `https://example.com` for URL examples.
    - Pluralised strings use `.one` and `.other` suffixes (driven by `Intl.PluralRules`). Languages with extra CLDR plural forms (such as `.zero`, `.two`, `.few`, `.many`) may add those alongside `.other` for any plural base key present in `locales/en.json`.
-3. Register the new locale in `locales/manifest.json` with `code`, `name` (English name), `nativeName`, `bcp47` (used for `Intl.DateTimeFormat`, `Intl.NumberFormat`, `Intl.PluralRules`, and `<html lang>`), and `dir` (`"ltr"` or `"rtl"`).
+3. Register the new locale in `locales/manifest.json` with `code`, `name` (English name), `nativeName`, `bcp47` (used for `Intl.DateTimeFormat`, `Intl.NumberFormat`, `Intl.PluralRules`, and `<html lang>`), and `dir` (`"ltr"` or `"rtl"`), and update the expected locale list in `client/src/lib/i18n.test.tsx`.
 4. Run `npm test` (which enforces JSON validity, key parity, `{placeholder}` parity, and HTML-safety across every locale file) and `npm run build` before opening a PR.
 
 ---

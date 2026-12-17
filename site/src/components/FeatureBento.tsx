@@ -154,7 +154,7 @@ const KEYBOARD_SHORTCUTS = [
 const CLIENT_FEATURES = [
   {
     icon: Palette,
-    label: "Practice logo & WCAG-checked accent colour",
+    label: "Practice logo, accent colour & 7 client languages",
   },
   {
     icon: Password,
@@ -389,10 +389,12 @@ export function FeatureBento() {
                 White-Label Client Experience
               </h3>
               <p className="mt-2.5 max-w-[58ch] text-sm leading-relaxed text-[var(--ink-muted)]">
-                Present clients with your practice logo and a WCAG-checked
-                accent colour. Enforce optional 6-digit email OTP, show XHR
-                upload progress bars, and let clients leave notes or mark
-                items N/A.
+                Present clients with your practice logo, a WCAG-checked accent
+                colour, and 7 built-in client languages (English, German,
+                French, Spanish, Dutch, Simplified Chinese, and Finnish) across
+                portals, emails, and validation messages. Enforce optional
+                6-digit email OTP, show XHR upload progress bars, and let
+                clients leave notes or mark items N/A.
               </p>
             </div>
 
