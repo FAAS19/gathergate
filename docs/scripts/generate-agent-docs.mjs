@@ -26,6 +26,7 @@ const ORDERED_SLUGS = [
   "guides/ai-agents",
   "guides/webhooks",
   "guides/validator-packs",
+  "guides/client-languages",
   "security/architecture",
 ];
 

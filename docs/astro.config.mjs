@@ -68,6 +68,7 @@ export default defineConfig({
             { label: "AI Agents & MCP 2.0", slug: "guides/ai-agents" },
             { label: "Webhooks, Retries & API Keys", slug: "guides/webhooks" },
             { label: "Validator Packs", slug: "guides/validator-packs" },
+            { label: "Client Languages (i18n)", slug: "guides/client-languages" },
           ],
         },
         {
